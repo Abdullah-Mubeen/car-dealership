@@ -1,0 +1,47 @@
+from functools import lru_cache
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+    # OpenAI
+    openai_api_key: str
+    embedding_model: str = "text-embedding-3-large"
+
+    embedding_dimensions: int = 1024
+
+    # Pinecone
+    pinecone_api_key: str
+    pinecone_index_name: str = "rag-scraper"
+    pinecone_cloud: str = "aws"
+    pinecone_region: str = "us-east-1"
+
+    # Crawler
+    max_crawl_depth: int = 5
+    max_pages: int = 300
+    crawl_concurrency: int = 5
+    request_delay_ms: int = 300
+    request_timeout_s: int = 15
+    browser_concurrency: int = 3
+    browser_networkidle_ms: int = 8000
+    js_detect_min_chars: int = 400  # visible-text threshold below which browser is used
+
+    # Chunking
+    chunk_target_tokens: int = 450
+    chunk_overlap_tokens: int = 50
+    min_chunk_tokens: int = 40
+
+    # Retrieval
+    top_k_fetch: int = 20
+    top_k_return: int = 6
+    similarity_threshold: float = 0.35
+    retrieval_max_tool_calls: int = 6
+
+    # App
+    log_level: str = "INFO"
+
+    model_config = {"env_file": ".env", "extra": "ignore"}
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

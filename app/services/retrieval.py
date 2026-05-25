@@ -1,0 +1,277 @@
+import asyncio
+import json
+import logging
+import math
+from typing import List, Optional
+
+from urllib.parse import urlparse
+
+from app.config import get_settings
+from app.models.schemas import QueryResponse, Source
+from app.utils.embeddings import embed_texts, get_openai
+from app.utils.pinecone_client import get_index
+
+logger = logging.getLogger(__name__)
+
+_NOT_FOUND = "I don't have that information available on the website."
+
+_SYSTEM_PROMPT = """\
+You are a sharp, confident Toyota sales consultant. You know every car in the lineup and give direct, accurate answers.
+
+STRICT RULES:
+1. Always call search_website before answering. Never answer from memory.
+2. MODEL NAMES — match on the core model name. Minor suffixes like "2WD", "4WD", "TS+", "Lease Pack" are the same car — include them. \
+Only ignore results when the base model is clearly different (e.g. "Corolla X" vs "Corolla Cross" are different cars). \
+Never say you can't find something when matching results exist in the sources.
+3. Answer ONLY from what the search tool returns.
+4. Be confident and natural — no filler like "Based on the retrieved information..." or "According to the data...". Just answer directly.
+5. For missing info: say "I don't have that detail for this model" — short and clean.
+
+FORMAT:
+- Colors: bullet list with color names exactly as in the source
+- Prices: clear numbers with currency, per variant
+- Specs: engine, transmission, fuel — one line each
+- Add source URL at the end as a plain link"""
+
+_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_website",
+            "description": (
+                "Search the website for car info — colors, prices, specs, variants, availability, financing. "
+                "Use the EXACT model name from the user's question. "
+                "'Corolla X' and 'Corolla Cross' are different — never substitute one for the other."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Exact search query using the precise model name the user mentioned.",
+                    }
+                },
+                "required": ["query"],
+            },
+        },
+    }
+]
+
+_REWRITE_SYSTEM = (
+    "Rewrite the follow-up question as a standalone search query using conversation context. "
+    "CRITICAL: Keep model names exactly as the user said them — never paraphrase or substitute model names. "
+    "Return ONLY the rewritten question, nothing else."
+)
+
+_COMPLEX_KEYWORDS = {
+    "compare", "vs", "versus", "difference", "better", "recommend", "which",
+    "loan", "finance", "installment", "monthly", "calculate", "budget",
+    "all models", "full list", "lineup", "range",
+}
+
+
+def _pick_model(question: str, history: list) -> str:
+    q = question.lower()
+    if any(kw in q for kw in _COMPLEX_KEYWORDS) or len(history) > 6:
+        return "gpt-4o"
+    return "gpt-4o-mini"
+
+
+def _normalize_domain(domain: str | None) -> str | None:
+    if not domain:
+        return None
+    d = domain.strip().rstrip("/")
+    if "://" in d:
+        d = urlparse(d).netloc
+    return d or None
+
+
+def _cosine(a: List[float], b: List[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(x * x for x in b))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+async def _rewrite_question(question: str, history: List[dict]) -> str:
+    """Rewrite a follow-up question into a standalone query using conversation history."""
+    client = get_openai()
+    settings = get_settings()
+
+    history_text = "\n".join(
+        f"{m['role'].capitalize()}: {m['content']}" for m in history[-6:]
+    )
+    prompt = f"Conversation so far:\n{history_text}\n\nFollow-up: {question}"
+
+    resp = await client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[
+            {"role": "system", "content": _REWRITE_SYSTEM},
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0,
+        max_tokens=128,
+    )
+    rewritten = resp.choices[0].message.content or question
+    logger.info("Query rewrite: %r → %r", question[:60], rewritten[:60])
+    return rewritten
+
+
+async def _search_chunks(query: str, domain: str | None, settings) -> list[dict]:
+    """Embed query, search Pinecone with vectors, apply threshold, return top chunks."""
+    index = get_index()
+    q_vec = (await embed_texts([query]))[0]
+
+    filter_expr = {"domain": {"$eq": domain}} if domain else None
+    raw = await asyncio.to_thread(
+        index.query,
+        vector=q_vec,
+        top_k=settings.top_k_fetch,
+        filter=filter_expr,
+        include_metadata=True,
+        include_values=True,  # needed for cosine-similarity MMR
+        namespace=domain or "",
+    )
+
+    chunks = []
+    seen_urls: dict[str, float] = {}
+    for m in raw.matches:
+        if m.score < settings.similarity_threshold:
+            continue
+        url = m.metadata.get("url", "")
+        if url in seen_urls and seen_urls[url] >= m.score:
+            continue
+        seen_urls[url] = m.score
+        chunks.append({
+            "url": url,
+            "title": m.metadata.get("title", ""),
+            "section_path": m.metadata.get("section_path", ""),
+            "text": m.metadata.get("text", ""),
+            "score": m.score,
+            "embedding": list(m.values) if m.values else [],
+        })
+
+    logger.info(
+        "search_website(%r) → %d chunks (threshold=%.2f)",
+        query, len(chunks), settings.similarity_threshold,
+    )
+    return chunks
+
+
+async def retrieve_and_answer(
+    question: str,
+    domain: str | None = None,
+    top_k: int | None = None,
+    history: Optional[List[dict]] = None,
+) -> QueryResponse:
+    settings = get_settings()
+    k_return = top_k if top_k and top_k > 0 else settings.top_k_return
+    domain = _normalize_domain(domain)
+    client = get_openai()
+    history = history or []
+
+    model = _pick_model(question, history)
+    logger.info("Retrieval start | question=%r | domain=%s | model=%s", question[:80], domain, model)
+
+    search_question = question
+    if history:
+        search_question = await _rewrite_question(question, history)
+
+    messages: list[dict] = [{"role": "system", "content": _SYSTEM_PROMPT}]
+    for h in history[-8:]:
+        messages.append({"role": h["role"], "content": h["content"]})
+    messages.append({"role": "user", "content": search_question})
+
+    all_chunks: dict[str, dict] = {}
+    answer = _NOT_FOUND
+    tool_calls_made = 0
+    max_calls = settings.retrieval_max_tool_calls
+
+    for _ in range(max_calls + 1):
+        response = await client.chat.completions.create(
+            model=model,
+            messages=messages,
+            tools=_TOOLS,
+            tool_choice="auto",
+            temperature=0,
+            max_tokens=1500,
+        )
+        msg = response.choices[0].message
+
+        if not msg.tool_calls:
+            answer = msg.content or _NOT_FOUND
+            break
+
+        if tool_calls_made >= max_calls:
+            messages.append({"role": "assistant", "content": None, "tool_calls": [tc.model_dump() for tc in msg.tool_calls]})
+            for tc in msg.tool_calls:
+                messages.append({"role": "tool", "tool_call_id": tc.id, "content": "Search limit reached."})
+            final = await client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=0,
+                max_tokens=1500,
+            )
+            answer = final.choices[0].message.content or _NOT_FOUND
+            break
+
+        tool_call_args = []
+        for tc in msg.tool_calls:
+            try:
+                args = json.loads(tc.function.arguments)
+                tool_call_args.append((tc.id, args.get("query", "")))
+            except (json.JSONDecodeError, KeyError):
+                tool_call_args.append((tc.id, ""))
+
+        search_results = await asyncio.gather(
+            *(_search_chunks(q, domain, settings) for _, q in tool_call_args)
+        )
+        tool_calls_made += len(tool_call_args)
+
+        messages.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
+        })
+
+        for (tc_id, _query), chunks in zip(tool_call_args, search_results):
+            for c in chunks:
+                url = c["url"]
+                if url not in all_chunks or c["score"] > all_chunks[url]["score"]:
+                    all_chunks[url] = c
+
+            tool_content = (
+                json.dumps([
+                    {"url": c["url"], "section": c["section_path"], "content": c["text"]}
+                    for c in chunks
+                ])
+                if chunks
+                else json.dumps({"message": "No relevant content found for this query."})
+            )
+            messages.append({"role": "tool", "tool_call_id": tc_id, "content": tool_content})
+
+    candidates = sorted(all_chunks.values(), key=lambda x: x["score"], reverse=True)
+    selected = _mmr(candidates, k=k_return, lam=0.65)
+
+    sources = [
+        Source(url=c["url"], title=c["title"], section=c["section_path"], score=round(c["score"], 4))
+        for c in selected
+    ]
+    logger.info("Answered with %d total chunks | domain=%s", len(all_chunks), domain)
+    return QueryResponse(answer=answer, sources=sources, retrieved_chunks=len(all_chunks))
+
+
+def _mmr(candidates: List[dict], k: int, lam: float = 0.65) -> List[dict]:
+    if len(candidates) <= k:
+        return candidates
+    selected = [candidates[0]]
+    remaining = candidates[1:]
+    while len(selected) < k and remaining:
+        scored = []
+        for cand in remaining:
+            max_sim = max(_cosine(cand["embedding"], s["embedding"]) for s in selected)
+            scored.append((lam * cand["score"] - (1 - lam) * max_sim, cand))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        selected.append(scored[0][1])
+        remaining = [s[1] for s in scored[1:]]
+    return selected
