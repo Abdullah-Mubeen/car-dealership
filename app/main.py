@@ -1,10 +1,11 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from app.config import get_settings
-from app.routes import chat, query, scraper
+from app.middleware.auth import get_current_user
+from app.routes import auth, chat, org, query, scraper, system
 from app.utils.pinecone_client import ensure_index
 
 settings = get_settings()
@@ -25,11 +26,25 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="RagBridge",
-    description="Scrape any website and query it with maximum factual accuracy.",
+    description=(
+        "Scrape any website and query it with maximum factual accuracy.\n\n"
+        "**Protected endpoints** require a Supabase JWT. "
+        "Click **Authorize** (top right), paste your `access_token`, and submit."
+    ),
     version="1.0.0",
     lifespan=lifespan,
 )
 
-app.include_router(scraper.router, prefix="/ragbridge", tags=["Ingestion"])
-app.include_router(query.router, prefix="/ragbridge", tags=["Search"])
-app.include_router(chat.router, prefix="/ragbridge", tags=["Conversations"])
+_auth = [Depends(get_current_user)]
+
+# Public — no token required
+app.include_router(auth.router,   prefix="/ragbridge")
+app.include_router(system.router, prefix="/ragbridge")
+
+# Protected — valid JWT + org_id required
+app.include_router(org.router,     prefix="/ragbridge",                          dependencies=_auth)
+app.include_router(scraper.router, prefix="/ragbridge", tags=["Ingestion"],      dependencies=_auth)
+app.include_router(query.router,   prefix="/ragbridge", tags=["Search"],         dependencies=_auth)
+app.include_router(chat.router,    prefix="/ragbridge", tags=["Conversations"],  dependencies=_auth)
+
+

@@ -4,8 +4,6 @@ import logging
 import math
 from typing import List, Optional
 
-from urllib.parse import urlparse
-
 from app.config import get_settings
 from app.models.schemas import QueryResponse, Source
 from app.utils.embeddings import embed_texts, get_openai
@@ -15,23 +13,12 @@ logger = logging.getLogger(__name__)
 
 _NOT_FOUND = "I don't have that information available on the website."
 
-_SYSTEM_PROMPT = """\
-You are a sharp, confident Toyota sales consultant. You know every car in the lineup and give direct, accurate answers.
-
-STRICT RULES:
-1. Always call search_website before answering. Never answer from memory.
-2. MODEL NAMES — match on the core model name. Minor suffixes like "2WD", "4WD", "TS+", "Lease Pack" are the same car — include them. \
-Only ignore results when the base model is clearly different (e.g. "Corolla X" vs "Corolla Cross" are different cars). \
-Never say you can't find something when matching results exist in the sources.
-3. Answer ONLY from what the search tool returns.
-4. Be confident and natural — no filler like "Based on the retrieved information..." or "According to the data...". Just answer directly.
-5. For missing info: say "I don't have that detail for this model" — short and clean.
-
-FORMAT:
-- Colors: bullet list with color names exactly as in the source
-- Prices: clear numbers with currency, per variant
-- Specs: engine, transmission, fuel — one line each
-- Add source URL at the end as a plain link"""
+_DEFAULT_SYSTEM_PROMPT = (
+    "You are a helpful assistant. Answer questions accurately using only the "
+    "website content returned by the search tool. Always call search_website "
+    "before answering — never answer from memory. If information is not found, "
+    "say so briefly."
+)
 
 _TOOLS = [
     {
@@ -77,15 +64,6 @@ def _pick_model(question: str, history: list) -> str:
     return "gpt-4o-mini"
 
 
-def _normalize_domain(domain: str | None) -> str | None:
-    if not domain:
-        return None
-    d = domain.strip().rstrip("/")
-    if "://" in d:
-        d = urlparse(d).netloc
-    return d or None
-
-
 def _cosine(a: List[float], b: List[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b))
     na = math.sqrt(sum(x * x for x in a))
@@ -117,20 +95,18 @@ async def _rewrite_question(question: str, history: List[dict]) -> str:
     return rewritten
 
 
-async def _search_chunks(query: str, domain: str | None, settings) -> list[dict]:
-    """Embed query, search Pinecone with vectors, apply threshold, return top chunks."""
+async def _search_chunks(query: str, org_id: str, settings) -> list[dict]:
+    """Embed query, search Pinecone namespace for this dealership, return top chunks."""
     index = get_index()
     q_vec = (await embed_texts([query]))[0]
 
-    filter_expr = {"domain": {"$eq": domain}} if domain else None
     raw = await asyncio.to_thread(
         index.query,
         vector=q_vec,
         top_k=settings.top_k_fetch,
-        filter=filter_expr,
         include_metadata=True,
         include_values=True,  # needed for cosine-similarity MMR
-        namespace=domain or "",
+        namespace=org_id,
     )
 
     chunks = []
@@ -152,32 +128,33 @@ async def _search_chunks(query: str, domain: str | None, settings) -> list[dict]
         })
 
     logger.info(
-        "search_website(%r) → %d chunks (threshold=%.2f)",
-        query, len(chunks), settings.similarity_threshold,
+        "search_website(%r) org_id=%s → %d chunks (threshold=%.2f)",
+        query, org_id, len(chunks), settings.similarity_threshold,
     )
     return chunks
 
 
 async def retrieve_and_answer(
     question: str,
-    domain: str | None = None,
+    org_id: str,
+    system_prompt: str | None = None,
     top_k: int | None = None,
     history: Optional[List[dict]] = None,
 ) -> QueryResponse:
     settings = get_settings()
     k_return = top_k if top_k and top_k > 0 else settings.top_k_return
-    domain = _normalize_domain(domain)
     client = get_openai()
     history = history or []
 
     model = _pick_model(question, history)
-    logger.info("Retrieval start | question=%r | domain=%s | model=%s", question[:80], domain, model)
+    logger.info("Retrieval start | question=%r | org_id=%s | model=%s", question[:80], org_id, model)
 
     search_question = question
     if history:
         search_question = await _rewrite_question(question, history)
 
-    messages: list[dict] = [{"role": "system", "content": _SYSTEM_PROMPT}]
+    active_prompt = system_prompt or _DEFAULT_SYSTEM_PROMPT
+    messages: list[dict] = [{"role": "system", "content": active_prompt}]
     for h in history[-8:]:
         messages.append({"role": h["role"], "content": h["content"]})
     messages.append({"role": "user", "content": search_question})
@@ -224,7 +201,7 @@ async def retrieve_and_answer(
                 tool_call_args.append((tc.id, ""))
 
         search_results = await asyncio.gather(
-            *(_search_chunks(q, domain, settings) for _, q in tool_call_args)
+            *(_search_chunks(q, org_id, settings) for _, q in tool_call_args)
         )
         tool_calls_made += len(tool_call_args)
 
@@ -257,7 +234,7 @@ async def retrieve_and_answer(
         Source(url=c["url"], title=c["title"], section=c["section_path"], score=round(c["score"], 4))
         for c in selected
     ]
-    logger.info("Answered with %d total chunks | domain=%s", len(all_chunks), domain)
+    logger.info("Answered with %d total chunks | org_id=%s", len(all_chunks), org_id)
     return QueryResponse(answer=answer, sources=sources, retrieved_chunks=len(all_chunks))
 
 
