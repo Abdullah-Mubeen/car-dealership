@@ -1,4 +1,3 @@
-from typing import Dict, List
+from typing import Dict
 
 jobs: Dict[str, dict] = {}
-sessions: Dict[str, List[dict]] = {}

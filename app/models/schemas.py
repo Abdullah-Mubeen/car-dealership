@@ -27,7 +27,6 @@ class ScrapeResponse(BaseModel):
 
 class QueryRequest(BaseModel):
     question: str
-    domain: Optional[str] = None  # e.g. "example.com" — narrows retrieval to one site
     top_k: Optional[int] = None
 
 
@@ -51,8 +50,6 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
-    session_id: Optional[str] = None  # None = new session
-    domain: Optional[str] = None
     top_k: Optional[int] = None
 
 
@@ -62,6 +59,23 @@ class ChatResponse(BaseModel):
     sources: List[Source]
     retrieved_chunks: int
     history: List[ChatMessage]
+
+
+class SessionSummary(BaseModel):
+    session_id: str
+    title: Optional[str]
+    message_count: int
+    created_at: str
+    updated_at: str
+
+
+class IngestedSite(BaseModel):
+    id: str
+    domain: str
+    source_url: str
+    status: str
+    chunk_count: int
+    created_at: str
 
 
 class HealthResponse(BaseModel):
