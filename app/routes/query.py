@@ -9,7 +9,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.post("/query", response_model=QueryResponse, summary="Ask a question about an indexed website")
+@router.post("/search", response_model=QueryResponse, summary="Ask a question about an indexed website")
 async def query(req: QueryRequest) -> QueryResponse:
     if not req.question.strip():
         raise HTTPException(status_code=422, detail="question must not be empty")

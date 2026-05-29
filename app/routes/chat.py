@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 @router.post(
-    "/chat",
+    "/conversations",
     response_model=ChatResponse,
     summary="Chat with the RAG bot about any indexed website",
 )

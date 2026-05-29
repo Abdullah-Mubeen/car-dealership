@@ -12,7 +12,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.post("/scrape", response_model=ScrapeResponse, summary="Start website ingestion")
+@router.post("/ingestion/scrape", response_model=ScrapeResponse, summary="Start website ingestion")
 async def start_scrape(req: ScrapeRequest, background_tasks: BackgroundTasks) -> ScrapeResponse:
     job_id = str(uuid4())
     job: dict = {
@@ -28,7 +28,7 @@ async def start_scrape(req: ScrapeRequest, background_tasks: BackgroundTasks) ->
     return ScrapeResponse(job_id=job_id, status=JobStatus.pending, url=req.url)
 
 
-@router.get("/status/{job_id}", response_model=ScrapeResponse, summary="Poll job status")
+@router.get("/ingestion/scrape/{job_id}", response_model=ScrapeResponse, summary="Poll job status")
 async def get_status(job_id: str) -> ScrapeResponse:
     job = state.jobs.get(job_id)
     if not job:

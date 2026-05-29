@@ -30,6 +30,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.include_router(scraper.router, prefix="/api/v1", tags=["Ingest"])
-app.include_router(query.router, prefix="/api/v1", tags=["Query"])
-app.include_router(chat.router, prefix="/api/v1", tags=["Chat"])
+app.include_router(scraper.router, prefix="/ragbridge", tags=["Ingestion"])
+app.include_router(query.router, prefix="/ragbridge", tags=["Search"])
+app.include_router(chat.router, prefix="/ragbridge", tags=["Conversations"])
