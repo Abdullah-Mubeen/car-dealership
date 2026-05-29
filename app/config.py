@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Optional
 from pydantic_settings import BaseSettings
 
 
@@ -35,6 +36,12 @@ class Settings(BaseSettings):
     top_k_return: int = 6
     similarity_threshold: float = 0.35
     retrieval_max_tool_calls: int = 6
+
+    # Supabase
+    supabase_url: str
+    supabase_anon_key: str
+    supabase_service_key: str
+    supabase_jwt_secret: Optional[str] = None  # optional: RS256 falls back to JWKS
 
     # App
     log_level: str = "INFO"

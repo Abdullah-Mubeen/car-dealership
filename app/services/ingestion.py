@@ -13,6 +13,7 @@ from app.utils.browser_scraper import crawl_site_browser
 from app.utils.embeddings import embed_texts
 from app.utils.pinecone_client import get_index
 from app.utils.scraper import crawl_site
+from app.utils.supabase_client import get_svc
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ async def ingest_site(job: dict) -> None:
         minimum=settings.min_chunk_tokens,
     )
     index = get_index()
+    org_id = job["org_id"]
     domain = urlparse(job["url"]).netloc
 
     use_browser = await _needs_browser(job["url"], settings.js_detect_min_chars)
@@ -95,11 +97,11 @@ async def ingest_site(job: dict) -> None:
 
         while len(buffer) >= _EMBED_BATCH:
             batch, buffer = buffer[:_EMBED_BATCH], buffer[_EMBED_BATCH:]
-            await _embed_and_upsert(batch, index, domain)
+            await _embed_and_upsert(batch, index, org_id, domain, job["kb_doc_id"])
             job["chunks_indexed"] += len(batch)
 
     if buffer:
-        await _embed_and_upsert(buffer, index, domain)
+        await _embed_and_upsert(buffer, index, org_id, domain, job["kb_doc_id"])
         job["chunks_indexed"] += len(buffer)
 
     logger.info(
@@ -108,19 +110,24 @@ async def ingest_site(job: dict) -> None:
     )
 
 
-async def _embed_and_upsert(chunks: list[PageChunk], index, domain: str) -> None:
+async def _embed_and_upsert(
+    chunks: list[PageChunk], index, org_id: str, domain: str, kb_doc_id: str
+) -> None:
     texts = [c.text for c in chunks]
     vectors = await embed_texts(texts)
     scraped_at = datetime.now(timezone.utc).isoformat()
 
     records = []
+    kb_chunk_rows = []
     for chunk, vec in zip(chunks, vectors):
+        vector_id = chunk.content_hash
         records.append({
-            "id": chunk.content_hash,
+            "id": vector_id,
             "values": vec,
             "metadata": {
                 "url": chunk.url,
                 "domain": domain,
+                "org_id": org_id,
                 "title": chunk.title,
                 "section_path": chunk.section_path,
                 "chunk_type": chunk.chunk_type,
@@ -130,7 +137,30 @@ async def _embed_and_upsert(chunks: list[PageChunk], index, domain: str) -> None
                 "scraped_at": scraped_at,
             },
         })
+        kb_chunk_rows.append({
+            "org_id": org_id,
+            "doc_id": kb_doc_id,
+            "pinecone_vector_id": vector_id,
+            "chunk_index": chunk.chunk_index,
+            "content_preview": chunk.text[:200],
+            "token_count": chunk.token_count,
+        })
 
     for i in range(0, len(records), _UPSERT_BATCH):
         batch = records[i : i + _UPSERT_BATCH]
-        await asyncio.to_thread(index.upsert, vectors=batch, namespace=domain)
+        await asyncio.to_thread(index.upsert, vectors=batch, namespace=org_id)
+
+    # Deduplicate by pinecone_vector_id — identical chunks produce the same hash
+    seen: set[str] = set()
+    unique_rows = []
+    for row in kb_chunk_rows:
+        if row["pinecone_vector_id"] not in seen:
+            seen.add(row["pinecone_vector_id"])
+            unique_rows.append(row)
+
+    svc = get_svc()
+    await asyncio.to_thread(
+        lambda: svc.table("kb_chunks")
+        .upsert(unique_rows, on_conflict="pinecone_vector_id")
+        .execute()
+    )

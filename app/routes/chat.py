@@ -1,47 +1,99 @@
+import asyncio
 import logging
-import uuid
+import secrets
+import string
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
-from app import state
-from app.models.schemas import ChatMessage, ChatRequest, ChatResponse
+from app.middleware.auth import CurrentUser, get_current_user
+from app.models.schemas import ChatMessage, ChatRequest, ChatResponse, SessionSummary
 from app.services.retrieval import retrieve_and_answer
+from app.utils.supabase_client import get_svc
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+_ALPHABET = string.ascii_letters + string.digits
+
+
+def _new_session_id() -> str:
+    return "".join(secrets.choice(_ALPHABET) for _ in range(12))
+
+
+async def _load_session(session_id: str, org_id: str) -> list[dict] | None:
+    svc = get_svc()
+    result = await asyncio.to_thread(
+        lambda: svc.table("rag_sessions")
+        .select("history")
+        .eq("id", session_id)
+        .eq("org_id", org_id)
+        .execute()
+    )
+    if not result.data:
+        return None
+    return result.data[0]["history"]
+
+
+async def _save_session(
+    session_id: str,
+    org_id: str,
+    user_id: str,
+    history: list[dict],
+    title: str | None,
+) -> None:
+    svc = get_svc()
+    await asyncio.to_thread(
+        lambda: svc.table("rag_sessions")
+        .upsert(
+            {
+                "id": session_id,
+                "org_id": org_id,
+                "user_id": user_id,
+                "title": title,
+                "history": history,
+            }
+        )
+        .execute()
+    )
 
 
 @router.post(
     "/conversations",
     response_model=ChatResponse,
-    summary="Chat with the RAG bot about any indexed website",
+    summary="Chat with the RAG assistant — every exchange is saved",
 )
-async def chat(req: ChatRequest) -> ChatResponse:
+async def chat(
+    req: ChatRequest,
+    user: CurrentUser = Depends(get_current_user),
+) -> ChatResponse:
     if not req.message.strip():
         raise HTTPException(status_code=422, detail="message must not be empty")
 
-    # Resolve or create session
-    session_id = req.session_id or str(uuid.uuid4())
-    if session_id not in state.sessions:
-        state.sessions[session_id] = []
+    session_id = _new_session_id()
+    history = []
 
-    history = state.sessions[session_id]
+    svc = get_svc()
+    org_row = await asyncio.to_thread(
+        lambda: svc.table("organizations").select("settings").eq("id", user.org_id).single().execute()
+    )
+    system_prompt = (org_row.data or {}).get("settings", {}).get("system_prompt") or None
 
     result = await retrieve_and_answer(
         question=req.message,
-        domain=req.domain,
-        top_k=req.top_k,
+        org_id=user.org_id,
+        system_prompt=system_prompt,
         history=history,
     )
 
-    # Persist this exchange into the session
     history.append({"role": "user", "content": req.message})
     history.append({"role": "assistant", "content": result.answer})
 
-    logger.info(
-        "Chat answered | session=%s | chunks=%d | domain=%s",
-        session_id, result.retrieved_chunks, req.domain,
-    )
+    # Title = first 80 chars of the opening user message
+    title = history[0]["content"][:80] if len(history) == 2 else None
+
+    await _save_session(session_id, user.org_id, user.user_id, history, title)
+
+    logger.info("Chat | session=%s | org=%s | chunks=%d", session_id, user.org_id, result.retrieved_chunks)
 
     return ChatResponse(
         session_id=session_id,
@@ -53,24 +105,66 @@ async def chat(req: ChatRequest) -> ChatResponse:
 
 
 @router.get(
-    "/chat/{session_id}",
-    response_model=list[ChatMessage],
-    summary="Retrieve conversation history for a session",
+    "/conversations",
+    response_model=list[SessionSummary],
+    summary="List all chat sessions for this dealership",
 )
-async def get_history(session_id: str) -> list[ChatMessage]:
-    history = state.sessions.get(session_id)
+async def list_sessions(
+    user: CurrentUser = Depends(get_current_user),
+) -> list[SessionSummary]:
+    svc = get_svc()
+    result = await asyncio.to_thread(
+        lambda: svc.table("rag_sessions")
+        .select("id, title, history, created_at, updated_at")
+        .eq("org_id", user.org_id)
+        .order("updated_at", desc=True)
+        .execute()
+    )
+    return [
+        SessionSummary(
+            session_id=row["id"],
+            title=row.get("title"),
+            message_count=len(row["history"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+        for row in (result.data or [])
+    ]
+
+
+@router.get(
+    "/conversations/{session_id}",
+    response_model=list[ChatMessage],
+    summary="View the full conversation history for a session",
+)
+async def get_session(
+    session_id: str,
+    user: CurrentUser = Depends(get_current_user),
+) -> list[ChatMessage]:
+    history = await _load_session(session_id, user.org_id)
     if history is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise HTTPException(status_code=404, detail="Session not found.")
     return [ChatMessage(role=m["role"], content=m["content"]) for m in history]
 
 
 @router.delete(
-    "/chat/{session_id}",
-    summary="Clear a conversation session",
+    "/conversations/{session_id}",
+    summary="Delete a conversation session",
 )
-async def clear_session(session_id: str) -> dict:
-    if session_id not in state.sessions:
-        raise HTTPException(status_code=404, detail="Session not found")
-    del state.sessions[session_id]
-    logger.info("Session cleared: %s", session_id)
-    return {"session_id": session_id, "cleared": True}
+async def delete_session(
+    session_id: str,
+    user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    history = await _load_session(session_id, user.org_id)
+    if history is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    svc = get_svc()
+    await asyncio.to_thread(
+        lambda: svc.table("rag_sessions")
+        .delete()
+        .eq("id", session_id)
+        .eq("org_id", user.org_id)
+        .execute()
+    )
+    logger.info("Session deleted: %s | org=%s", session_id, user.org_id)
+    return {"session_id": session_id, "deleted": True}
