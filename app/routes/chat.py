@@ -20,6 +20,10 @@ def _new_session_id() -> str:
     return "".join(secrets.choice(_ALPHABET) for _ in range(12))
 
 
+# ---------------------------------------------------------------------------
+# DB helpers — each does exactly one thing
+# ---------------------------------------------------------------------------
+
 async def _load_session(session_id: str, org_id: str) -> list[dict] | None:
     svc = get_svc()
     result = await asyncio.to_thread(
@@ -34,28 +38,72 @@ async def _load_session(session_id: str, org_id: str) -> list[dict] | None:
     return result.data[0]["history"]
 
 
-async def _save_session(
+async def _fetch_system_prompt(org_id: str) -> str | None:
+    svc = get_svc()
+    result = await asyncio.to_thread(
+        lambda: svc.table("organizations")
+        .select("settings")
+        .eq("id", org_id)
+        .maybe_single()
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(status_code=403, detail="Organization not found. Re-register via /auth/register.")
+    return result.data.get("settings", {}).get("system_prompt") or None
+
+
+async def _insert_session(
     session_id: str,
     org_id: str,
     user_id: str,
     history: list[dict],
-    title: str | None,
 ) -> None:
+    """Create a brand-new session row. Title is derived from the first user message."""
+    svc = get_svc()
+    title = history[0]["content"][:80] if history else None
+    await asyncio.to_thread(
+        lambda: svc.table("rag_sessions").insert({
+            "id": session_id,
+            "org_id": org_id,
+            "user_id": user_id,
+            "title": title,
+            "history": history,
+        }).execute()
+    )
+
+
+async def _update_session_history(
+    session_id: str,
+    org_id: str,
+    history: list[dict],
+) -> None:
+    """Persist updated history for an existing session. Title is never touched."""
     svc = get_svc()
     await asyncio.to_thread(
         lambda: svc.table("rag_sessions")
-        .upsert(
-            {
-                "id": session_id,
-                "org_id": org_id,
-                "user_id": user_id,
-                "title": title,
-                "history": history,
-            }
-        )
+        .update({"history": history})
+        .eq("id", session_id)
+        .eq("org_id", org_id)
         .execute()
     )
 
+
+async def _session_exists(session_id: str, org_id: str) -> bool:
+    """Lightweight existence check — fetches only the id column."""
+    svc = get_svc()
+    result = await asyncio.to_thread(
+        lambda: svc.table("rag_sessions")
+        .select("id")
+        .eq("id", session_id)
+        .eq("org_id", org_id)
+        .execute()
+    )
+    return bool(result.data)
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
 
 @router.post(
     "/conversations",
@@ -69,14 +117,21 @@ async def chat(
     if not req.message.strip():
         raise HTTPException(status_code=422, detail="message must not be empty")
 
-    session_id = _new_session_id()
-    history = []
+    is_new = req.session_id is None
 
-    svc = get_svc()
-    org_row = await asyncio.to_thread(
-        lambda: svc.table("organizations").select("settings").eq("id", user.org_id).single().execute()
-    )
-    system_prompt = (org_row.data or {}).get("settings", {}).get("system_prompt") or None
+    if is_new:
+        session_id = _new_session_id()
+        history = []
+        system_prompt = await _fetch_system_prompt(user.org_id)
+    else:
+        session_id = req.session_id
+        # Parallelise: session load and org fetch are independent
+        history, system_prompt = await asyncio.gather(
+            _load_session(session_id, user.org_id),
+            _fetch_system_prompt(user.org_id),
+        )
+        if history is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
 
     result = await retrieve_and_answer(
         question=req.message,
@@ -85,22 +140,28 @@ async def chat(
         history=history,
     )
 
-    history.append({"role": "user", "content": req.message})
-    history.append({"role": "assistant", "content": result.answer})
+    updated_history = [
+        *history,
+        {"role": "user", "content": req.message},
+        {"role": "assistant", "content": result.answer},
+    ]
 
-    # Title = first 80 chars of the opening user message
-    title = history[0]["content"][:80] if len(history) == 2 else None
+    if is_new:
+        await _insert_session(session_id, user.org_id, user.user_id, updated_history)
+    else:
+        await _update_session_history(session_id, user.org_id, updated_history)
 
-    await _save_session(session_id, user.org_id, user.user_id, history, title)
-
-    logger.info("Chat | session=%s | org=%s | chunks=%d", session_id, user.org_id, result.retrieved_chunks)
+    logger.info(
+        "Chat | session=%s | org=%s | turn=%d | chunks=%d",
+        session_id, user.org_id, len(updated_history) // 2, result.retrieved_chunks,
+    )
 
     return ChatResponse(
         session_id=session_id,
         answer=result.answer,
         sources=result.sources,
         retrieved_chunks=result.retrieved_chunks,
-        history=[ChatMessage(role=m["role"], content=m["content"]) for m in history],
+        history=[ChatMessage(role=m["role"], content=m["content"]) for m in updated_history],
     )
 
 
@@ -155,8 +216,7 @@ async def delete_session(
     session_id: str,
     user: CurrentUser = Depends(get_current_user),
 ) -> dict:
-    history = await _load_session(session_id, user.org_id)
-    if history is None:
+    if not await _session_exists(session_id, user.org_id):
         raise HTTPException(status_code=404, detail="Session not found.")
     svc = get_svc()
     await asyncio.to_thread(
