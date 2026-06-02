@@ -26,7 +26,7 @@ async def get_org_settings(
         lambda: svc.table("organizations")
         .select("settings")
         .eq("id", user.org_id)
-        .single()
+        .maybe_single()
         .execute()
     )
     if not result.data:
@@ -51,7 +51,7 @@ async def update_org_settings(
         lambda: svc.table("organizations")
         .select("settings")
         .eq("id", user.org_id)
-        .single()
+        .maybe_single()
         .execute()
     )
     if not current.data:
