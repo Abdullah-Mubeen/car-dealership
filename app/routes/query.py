@@ -22,9 +22,11 @@ async def query(
 
     svc = get_svc()
     org_row = await asyncio.to_thread(
-        lambda: svc.table("organizations").select("settings").eq("id", user.org_id).single().execute()
+        lambda: svc.table("organizations").select("settings").eq("id", user.org_id).maybe_single().execute()
     )
-    system_prompt = (org_row.data or {}).get("settings", {}).get("system_prompt") or None
+    if not org_row.data:
+        raise HTTPException(status_code=403, detail="Organization not found. Re-register via /auth/register.")
+    system_prompt = org_row.data.get("settings", {}).get("system_prompt") or None
 
     result = await retrieve_and_answer(
         question=req.question,

@@ -50,6 +50,7 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
+    session_id: Optional[str] = None
     top_k: Optional[int] = None
 
 
