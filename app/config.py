@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     supabase_service_key: str
     supabase_jwt_secret: Optional[str] = None  # optional: RS256 falls back to JWKS
 
+    # WaSender (WhatsApp)
+    wasender_pat: Optional[str] = None  # Personal Access Token — session management
+    wasender_base_url: str = "https://www.wasenderapi.com/api"
+    public_base_url: Optional[str] = None  # our public https base, for webhook registration
+
     # App
     log_level: str = "INFO"
 
