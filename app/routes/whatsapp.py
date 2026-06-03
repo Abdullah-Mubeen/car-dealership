@@ -36,7 +36,7 @@ async def connect(body: WhatsAppConnect, user: CurrentUser = require_role("admin
     svc = get_svc()
     org = await asyncio.to_thread(
         lambda: svc.table("organizations")
-        .select("id, name, wasender_session_id")
+        .select("id, name, wasender_session_id, wasender_webhook_secret_id")
         .eq("id", user.org_id)
         .maybe_single()
         .execute()
@@ -60,6 +60,29 @@ async def connect(body: WhatsAppConnect, user: CurrentUser = require_role("admin
                 .execute()
             )
             session_id = None
+        else:
+            # Session alive — re-push our stored secret to WaSender so both sides match.
+            # This fixes any mismatch caused by WaSender auto-generating a different secret.
+            webhook_url = f"{s.public_base_url.rstrip('/')}/ragbridge/webhook/wasender/{session_id}"
+            stored_secret_id = org.get("wasender_webhook_secret_id")
+            stored_secret = await vault_read(stored_secret_id) if stored_secret_id else None
+            if not stored_secret:
+                stored_secret = secrets.token_hex(32)
+                new_id = await vault_write(f"wasender_whsecret_{org['id']}", stored_secret)
+                await asyncio.to_thread(
+                    lambda: svc.table("organizations")
+                    .update({"wasender_webhook_secret_id": new_id})
+                    .eq("id", org["id"])
+                    .execute()
+                )
+            await wasender.update_session(
+                session_id,
+                webhook_url=webhook_url,
+                webhook_enabled=True,
+                webhook_events=["messages.upsert", "session.status"],
+                webhook_secret=stored_secret,
+            )
+            logger.info("Re-synced webhook secret for existing session %s org=%s", session_id, org["id"])
 
     # First-time connect (or after stale reset): create/reuse the WaSender session.
     if not session_id:
