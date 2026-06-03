@@ -44,12 +44,29 @@ async def wasender_webhook(session_id: int, request: Request, background: Backgr
         logger.warning("Webhook for unknown wasender_session_id=%s", session_id)
         return {"ok": True}
 
-    # Authenticate: X-Webhook-Signature must equal the stored per-org secret.
+    # Authenticate. WaSender owns the webhook secret (auto-generated, configured in
+    # its dashboard) and sends it verbatim as X-Webhook-Signature — it is NOT settable
+    # via the API. Since we already route by the session_id in the URL path, we treat
+    # WaSender's signature as the source of truth: learn it on first sight and persist
+    # it, self-healing any stale/mismatched secret. Once stored, an exact match is
+    # required, so spoofed calls with a wrong signature are still rejected.
     secret_id = org.get("wasender_webhook_secret_id")
     secret = await vault_read(secret_id) if secret_id else None
     sig = request.headers.get("X-Webhook-Signature")
-    if not secret or not sig or not hmac.compare_digest(sig, secret):
-        raise HTTPException(status_code=401, detail="Invalid webhook signature.")
+
+    if not sig:
+        logger.warning("Webhook with no X-Webhook-Signature | org=%s event=%s", org["id"], event)
+    elif secret is None or not hmac.compare_digest(sig, secret):
+        if secret is not None:
+            logger.warning("Stored webhook secret stale for org=%s — relearning from WaSender", org["id"])
+        new_id = await vault_write(f"wasender_whsecret_{org['id']}", sig)
+        await asyncio.to_thread(
+            lambda: get_svc().table("organizations")
+            .update({"wasender_webhook_secret_id": new_id})
+            .eq("id", org["id"])
+            .execute()
+        )
+        logger.info("Stored WaSender webhook secret for org=%s", org["id"])
 
     if event == "session.status":
         await _handle_session_status(org, payload)

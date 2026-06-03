@@ -7,7 +7,6 @@ session id + API key, so our restarts never require a re-scan — `connect` retu
 """
 import asyncio
 import logging
-import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -25,6 +24,41 @@ from app.utils.supabase_client import get_svc, vault_read, vault_write
 
 router = APIRouter(tags=["WhatsApp"])
 logger = logging.getLogger(__name__)
+
+
+async def _assert_webhook(session_id: int, public_base_url: str) -> None:
+    """Best-effort: register our webhook URL + events with WaSender. The secret is
+    WaSender-owned and learned on first delivery, so we don't set it here."""
+    webhook_url = f"{public_base_url.rstrip('/')}/ragbridge/webhook/wasender/{session_id}"
+    try:
+        await wasender.update_session(
+            session_id,
+            webhook_url=webhook_url,
+            webhook_enabled=True,
+            webhook_events=["messages.upsert", "session.status"],
+        )
+        logger.info("Asserted webhook config for session %s → %s", session_id, webhook_url)
+    except Exception:
+        logger.exception("Failed to assert webhook config for session %s", session_id)
+
+
+async def _sync_credentials(org_id: str, detail: dict) -> None:
+    """Persist WaSender-owned credentials (API key, webhook secret) from a session
+    detail payload into Vault and the org row. Idempotent on secret name, so it's
+    safe to call on every connect — keeps us in sync if WaSender rotates them."""
+    update: dict = {}
+    api_key = detail.get("api_key")
+    if api_key:
+        update["wasender_api_key_id"] = await vault_write(f"wasender_apikey_{org_id}", api_key)
+    secret = detail.get("webhook_secret")
+    if secret:
+        update["wasender_webhook_secret_id"] = await vault_write(f"wasender_whsecret_{org_id}", secret)
+    if update:
+        svc = get_svc()
+        await asyncio.to_thread(
+            lambda: svc.table("organizations").update(update).eq("id", org_id).execute()
+        )
+        logger.info("Synced WaSender credentials for org=%s: %s", org_id, list(update.keys()))
 
 
 @router.post("/whatsapp/connect", response_model=WhatsAppConnectResponse, summary="Connect WhatsApp / get QR")
@@ -61,49 +95,21 @@ async def connect(body: WhatsAppConnect, user: CurrentUser = require_role("admin
             )
             session_id = None
         else:
-            # Session alive — re-push our stored secret to WaSender so both sides match.
-            # This fixes any mismatch caused by WaSender auto-generating a different secret.
-            webhook_url = f"{s.public_base_url.rstrip('/')}/ragbridge/webhook/wasender/{session_id}"
-            stored_secret_id = org.get("wasender_webhook_secret_id")
-            stored_secret = await vault_read(stored_secret_id) if stored_secret_id else None
-            if not stored_secret:
-                stored_secret = secrets.token_hex(32)
-                new_id = await vault_write(f"wasender_whsecret_{org['id']}", stored_secret)
-                await asyncio.to_thread(
-                    lambda: svc.table("organizations")
-                    .update({"wasender_webhook_secret_id": new_id})
-                    .eq("id", org["id"])
-                    .execute()
-                )
-            await wasender.update_session(
-                session_id,
-                webhook_url=webhook_url,
-                webhook_enabled=True,
-                webhook_events=["messages.upsert", "session.status"],
-                webhook_secret=stored_secret,
-            )
-            logger.info("Re-synced webhook secret for existing session %s org=%s", session_id, org["id"])
+            # Session alive — re-assert webhook config (best-effort). WaSender may
+            # require this to be set in its dashboard; the webhook secret is owned by
+            # WaSender and learned on first delivery by the webhook handler.
+            await _assert_webhook(session_id, s.public_base_url)
 
     # First-time connect (or after stale reset): create/reuse the WaSender session.
     if not session_id:
         created = await wasender.create_session(org["name"], body.phone_number)
         session_id = created["id"]
-        secret = secrets.token_hex(32)
-        webhook_url = f"{s.public_base_url.rstrip('/')}/ragbridge/webhook/wasender/{session_id}"
-        await wasender.update_session(
-            session_id,
-            webhook_url=webhook_url,
-            webhook_enabled=True,
-            webhook_events=["messages.upsert", "session.status"],
-            webhook_secret=secret,
-        )
-        secret_id = await vault_write(f"wasender_whsecret_{org['id']}", secret)
+        await _assert_webhook(session_id, s.public_base_url)
         await asyncio.to_thread(
             lambda: svc.table("organizations")
             .update(
                 {
                     "wasender_session_id": session_id,
-                    "wasender_webhook_secret_id": secret_id,
                     "wasender_status": "connecting",
                 }
             )
@@ -111,8 +117,9 @@ async def connect(body: WhatsAppConnect, user: CurrentUser = require_role("admin
             .execute()
         )
 
-    # Already connected (e.g. after a restart) → no QR needed.
+    # Capture WaSender-owned credentials (API key + webhook secret) automatically.
     detail = await wasender.get_session(session_id)
+    await _sync_credentials(org["id"], detail)
     if detail.get("status") == "connected":
         return WhatsAppConnectResponse(session_id=session_id, status="connected")
 
