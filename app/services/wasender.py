@@ -51,19 +51,7 @@ def _e164(phone: str) -> str:
 
 async def list_sessions() -> list[dict]:
     payload = await _request("GET", "/whatsapp-sessions", headers=_pat_headers())
-    logger.debug("list_sessions raw payload keys=%s", list(payload.keys()) if isinstance(payload, dict) else type(payload))
-    if isinstance(payload, list):
-        return payload
-    data = payload.get("data")
-    if isinstance(data, list):
-        return data
-    if isinstance(data, dict):
-        # paginated: {"data": {"data": [...], "total": N, ...}}
-        inner = data.get("data")
-        if isinstance(inner, list):
-            return inner
-    logger.warning("list_sessions: unexpected shape: %s", str(payload)[:300])
-    return []
+    return payload.get("data", payload) if isinstance(payload.get("data"), list) else []
 
 
 async def create_session(name: str, phone_number: str) -> dict:
@@ -90,7 +78,7 @@ async def create_session(name: str, phone_number: str) -> dict:
             if match:
                 logger.info("Session for +%s already exists (id=%s) — reusing", normed_digits, match["id"])
                 return match
-            logger.warning("422/403 but no session matched +%s in %d sessions: %s", normed_digits, len(sessions), sessions[:3])
+            logger.warning("422/403 but no session matched +%s in %d sessions", normed_digits, len(sessions))
         raise
 
 
