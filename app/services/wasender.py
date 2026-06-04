@@ -41,8 +41,11 @@ async def _request(method: str, path: str, *, headers: dict, json: dict | None =
 # --- Session management (PAT) ---
 
 def _e164(phone: str) -> str:
-    """Normalise to E.164: strip all non-digit chars, then re-add leading +."""
+    """Normalise to E.164: strip all non-digit chars, then re-add leading +.
+    Accepts any international format, e.g. '+1 (606) 292-1150' or '+31 6 38458752'."""
     digits = "".join(c for c in phone if c.isdigit())
+    if len(digits) < 7 or len(digits) > 15:
+        raise ValueError(f"Invalid phone number (got {len(digits)} digits): {phone!r}")
     return f"+{digits}"
 
 
@@ -63,9 +66,10 @@ async def create_session(name: str, phone_number: str) -> dict:
         payload = await _request("POST", "/whatsapp-sessions", headers=_pat_headers(), json=body)
         return payload.get("data", payload)
     except httpx.HTTPStatusError as exc:
-        # WaSender returns 422 "already taken" when the number is registered to
-        # this account — look up and return that session instead of failing.
-        if exc.response.status_code == 422 and "already been taken" in exc.response.text:
+        code = exc.response.status_code
+        text = exc.response.text
+        # 422 "already taken" or 403 "session limit" — look up and reuse the existing session.
+        if (code == 422 and "already been taken" in text) or (code == 403 and "session limit" in text.lower()):
             sessions = await list_sessions()
             normed = _e164(phone_number)
             match = next((s for s in sessions if s.get("phone_number") == normed), None)
