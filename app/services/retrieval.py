@@ -140,6 +140,7 @@ async def retrieve_and_answer(
     system_prompt: str | None = None,
     top_k: int | None = None,
     history: Optional[List[dict]] = None,
+    language: str | None = None,
 ) -> QueryResponse:
     settings = get_settings()
     k_return = top_k if top_k and top_k > 0 else settings.top_k_return
@@ -147,13 +148,18 @@ async def retrieve_and_answer(
     history = history or []
 
     model = _pick_model(question, history)
-    logger.info("Retrieval start | question=%r | org_id=%s | model=%s", question[:80], org_id, model)
+    logger.info("Retrieval start | question=%r | org_id=%s | model=%s | lang=%s", question[:80], org_id, model, language)
 
     search_question = question
     if history:
         search_question = await _rewrite_question(question, history)
 
     active_prompt = system_prompt or _DEFAULT_SYSTEM_PROMPT
+    if language:
+        active_prompt += (
+            f"\n\nCRITICAL: You MUST always respond in {language}. "
+            "Never respond in any other language regardless of what language the user writes in."
+        )
     messages: list[dict] = [{"role": "system", "content": active_prompt}]
     for h in history[-8:]:
         messages.append({"role": h["role"], "content": h["content"]})
@@ -164,12 +170,12 @@ async def retrieve_and_answer(
     tool_calls_made = 0
     max_calls = settings.retrieval_max_tool_calls
 
-    for _ in range(max_calls + 1):
+    for i in range(max_calls + 1):
         response = await client.chat.completions.create(
             model=model,
             messages=messages,
             tools=_TOOLS,
-            tool_choice="auto",
+            tool_choice="required" if i == 0 else "auto",  # force KB search on first call
             temperature=0,
             max_tokens=1500,
         )
@@ -211,7 +217,7 @@ async def retrieve_and_answer(
             "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
         })
 
-        for (tc_id, _query), chunks in zip(tool_call_args, search_results):
+        for (tc_id, _), chunks in zip(tool_call_args, search_results):
             for c in chunks:
                 url = c["url"]
                 if url not in all_chunks or c["score"] > all_chunks[url]["score"]:

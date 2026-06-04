@@ -211,10 +211,12 @@ async def _generate_and_reply(
             }
             for r in reversed(rows.data or [])
         ]
-        system_prompt = (org.get("settings") or {}).get("system_prompt")
-
+        s = org.get("settings") or {}
         result = await retrieve_and_answer(
-            question, org["id"], system_prompt=system_prompt, history=history
+            question, org["id"],
+            system_prompt=s.get("system_prompt") or None,
+            language=s.get("language") or None,
+            history=history,
         )
 
         await asyncio.to_thread(
