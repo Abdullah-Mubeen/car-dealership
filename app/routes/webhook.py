@@ -186,11 +186,12 @@ async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> N
         logger.info("Conv %s in human mode — AI skipped", conv_id)
         return
 
-    background.add_task(_generate_and_reply, org, conv_id, current_msg_id, text, phone)
+    background.add_task(_generate_and_reply, org, conv_id, current_msg_id, text, phone, push_name)
 
 
 async def _generate_and_reply(
-    org: dict, conv_id: str, current_msg_id: str, question: str, to: str
+    org: dict, conv_id: str, current_msg_id: str, question: str, to: str,
+    customer_name: str | None = None,
 ) -> None:
     """Runs after the 200 ack: load history, answer via RAG, persist + send."""
     try:
@@ -216,6 +217,8 @@ async def _generate_and_reply(
             question, org["id"],
             system_prompt=s.get("system_prompt") or None,
             language=s.get("language") or None,
+            customer_name=customer_name,
+            max_reply_tokens=600,   # WhatsApp messages should be short
             history=history,
         )
 
