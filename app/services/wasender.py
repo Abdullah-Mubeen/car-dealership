@@ -71,11 +71,14 @@ async def create_session(name: str, phone_number: str) -> dict:
         # 422 "already taken" or 403 "session limit" — look up and reuse the existing session.
         if (code == 422 and "already been taken" in text) or (code == 403 and "session limit" in text.lower()):
             sessions = await list_sessions()
-            normed = _e164(phone_number)
-            match = next((s for s in sessions if s.get("phone_number") == normed), None)
+            normed_digits = "".join(c for c in phone_number if c.isdigit())
+            def _digits(p: str) -> str:
+                return "".join(c for c in (p or "") if c.isdigit())
+            match = next((s for s in sessions if _digits(s.get("phone_number", "")) == normed_digits), None)
             if match:
-                logger.info("Session for %s already exists (id=%s) — reusing", normed, match["id"])
+                logger.info("Session for +%s already exists (id=%s) — reusing", normed_digits, match["id"])
                 return match
+            logger.warning("422/403 but no session matched +%s in %d sessions", normed_digits, len(sessions))
         raise
 
 
