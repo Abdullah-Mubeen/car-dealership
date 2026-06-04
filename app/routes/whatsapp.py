@@ -157,6 +157,46 @@ async def status(user: CurrentUser = Depends(get_current_user)) -> WhatsAppStatu
     return WhatsAppStatus(status=live_status or "disconnected", session_id=sid, phone_number=phone)
 
 
+@router.delete("/whatsapp/session", summary="Force-delete a WaSender session by phone number (admin debug)")
+async def force_delete_session(phone_number: str, user: CurrentUser = require_role("admin")) -> dict:
+    """Finds a WaSender session by phone number and permanently deletes it.
+    Use this to clear ghost sessions that appear as 'already taken' but aren't
+    visible in the WaSender dashboard."""
+    if not get_settings().wasender_pat:
+        raise HTTPException(503, "WhatsApp integration is not configured on the server.")
+
+    sessions = await wasender.list_sessions()
+    digits = "".join(c for c in phone_number if c.isdigit())
+    match = next(
+        (s for s in sessions if "".join(c for c in (s.get("phone_number") or "") if c.isdigit()) == digits),
+        None,
+    )
+    if not match:
+        raise HTTPException(404, f"No WaSender session found for phone number {phone_number!r}.")
+
+    session_id = match["id"]
+    await wasender.delete_session(session_id)
+    logger.info("Force-deleted WaSender session %s for phone %s | requested by org=%s", session_id, digits, user.org_id)
+
+    # Also clear from Supabase if it matches this org's stored session.
+    svc = get_svc()
+    org = await asyncio.to_thread(
+        lambda: svc.table("organizations")
+        .select("wasender_session_id")
+        .eq("id", user.org_id)
+        .maybe_single()
+        .execute()
+    )
+    if org.data and org.data.get("wasender_session_id") == session_id:
+        await asyncio.to_thread(
+            lambda: svc.table("organizations")
+            .update({"wasender_session_id": None, "wasender_status": "disconnected"})
+            .eq("id", user.org_id)
+            .execute()
+        )
+    return {"deleted": True, "session_id": session_id, "phone_number": match.get("phone_number")}
+
+
 @router.delete("/whatsapp/disconnect", summary="Disconnect WhatsApp session")
 async def disconnect(user: CurrentUser = require_role("admin")) -> dict:
     svc = get_svc()

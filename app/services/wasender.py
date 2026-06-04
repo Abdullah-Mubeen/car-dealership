@@ -81,6 +81,10 @@ async def create_session(name: str, phone_number: str) -> dict:
         raise
 
 
+async def delete_session(session_id: int) -> None:
+    await _request("DELETE", f"/whatsapp-sessions/{session_id}", headers=_pat_headers())
+
+
 async def update_session(session_id: int, **fields) -> dict:
     payload = await _request("PUT", f"/whatsapp-sessions/{session_id}", headers=_pat_headers(), json=fields)
     return payload.get("data", payload)
