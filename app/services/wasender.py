@@ -41,9 +41,9 @@ async def _request(method: str, path: str, *, headers: dict, json: dict | None =
 # --- Session management (PAT) ---
 
 def _e164(phone: str) -> str:
-    """Normalise to E.164: ensure leading + without changing digits."""
-    p = phone.strip().replace(" ", "")
-    return p if p.startswith("+") else f"+{p}"
+    """Normalise to E.164: strip all non-digit chars, then re-add leading +."""
+    digits = "".join(c for c in phone if c.isdigit())
+    return f"+{digits}"
 
 
 async def list_sessions() -> list[dict]:
