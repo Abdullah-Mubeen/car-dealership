@@ -8,6 +8,7 @@ session id + API key, so our restarts never require a re-scan — `connect` retu
 import asyncio
 import logging
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import get_settings
@@ -102,7 +103,16 @@ async def connect(body: WhatsAppConnect, user: CurrentUser = require_role("admin
 
     # First-time connect (or after stale reset): create/reuse the WaSender session.
     if not session_id:
-        created = await wasender.create_session(org["name"], body.phone_number)
+        try:
+            created = await wasender.create_session(org["name"], body.phone_number)
+        except httpx.HTTPStatusError as exc:
+            detail_text = exc.response.text[:200]
+            raise HTTPException(502, f"WhatsApp service rejected the request: {detail_text}") from exc
+        except httpx.TimeoutException:
+            raise HTTPException(504, "WhatsApp service timed out. Please try again.")
+        except Exception as exc:
+            raise HTTPException(502, f"Failed to create WhatsApp session: {exc}") from exc
+
         session_id = created["id"]
         await _assert_webhook(session_id, s.public_base_url)
         await asyncio.to_thread(
@@ -118,15 +128,32 @@ async def connect(body: WhatsAppConnect, user: CurrentUser = require_role("admin
         )
 
     # Capture WaSender-owned credentials (API key + webhook secret) automatically.
-    detail = await wasender.get_session(session_id)
+    try:
+        detail = await wasender.get_session(session_id)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(502, f"Failed to fetch WhatsApp session details: {exc.response.text[:200]}") from exc
+    except httpx.TimeoutException:
+        raise HTTPException(504, "WhatsApp service timed out while fetching session. Please try again.")
+    except Exception as exc:
+        raise HTTPException(502, f"Failed to fetch WhatsApp session details: {exc}") from exc
+
     await _sync_credentials(org["id"], detail)
     if detail.get("status") == "connected":
         return WhatsAppConnectResponse(session_id=session_id, status="connected")
 
-    await wasender.connect_session(session_id)
+    try:
+        await wasender.connect_session(session_id)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(502, f"WhatsApp service failed to start connection: {exc.response.text[:200]}") from exc
+    except httpx.TimeoutException:
+        raise HTTPException(504, "WhatsApp service timed out while connecting. Please try again.")
+    except Exception as exc:
+        raise HTTPException(502, f"Failed to connect WhatsApp session: {exc}") from exc
+
     try:
         qr = await wasender.get_qr(session_id)
     except Exception:
+        logger.warning("QR fetch failed for session %s — returning connecting status without QR", session_id)
         qr = ""
     return WhatsAppConnectResponse(session_id=session_id, status="connecting", qr=qr or None)
 
