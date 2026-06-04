@@ -67,10 +67,16 @@ async def create_session(name: str, phone_number: str) -> dict:
         # this account — look up and return that session instead of failing.
         if exc.response.status_code == 422 and "already been taken" in exc.response.text:
             sessions = await list_sessions()
-            normed = _e164(phone_number)
-            match = next((s for s in sessions if s.get("phone_number") == normed), None)
+            normed_digits = "".join(c for c in phone_number if c.isdigit())
+            match = next(
+                (
+                    s for s in sessions
+                    if "".join(c for c in (s.get("phone_number") or "") if c.isdigit()) == normed_digits
+                ),
+                None,
+            )
             if match:
-                logger.info("Session for %s already exists (id=%s) — reusing", normed, match["id"])
+                logger.info("Session for %s already exists (id=%s) — reusing", normed_digits, match["id"])
                 return match
         raise
 
