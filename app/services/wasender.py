@@ -33,7 +33,8 @@ async def _request(method: str, path: str, *, headers: dict, json: dict | None =
     async with httpx.AsyncClient(timeout=_TIMEOUT, transport=_TRANSPORT) as client:
         r = await client.request(method, f"{_base()}{path}", headers=headers, json=json)
     if r.status_code >= 400:
-        logger.error("WaSender %s %s → %s %s", method, path, r.status_code, r.text[:300])
+        level = logger.error if r.status_code >= 500 else logger.warning
+        level("WaSender %s %s → %s %s", method, path, r.status_code, r.text[:300])
         r.raise_for_status()
     return r.json() if r.content else {}
 
@@ -145,6 +146,17 @@ async def reconnect_existing_sessions() -> None:
                 return
             await connect_session(sid)
             logger.info("Reconnected org %s session %s (was %s)", org["id"], sid, status)
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            if code == 404:
+                logger.warning("Org %s session %s no longer exists on WaSender (404) — skipping", org["id"], sid)
+            elif code == 403:
+                logger.warning("Org %s session %s is on a different WaSender account (403) — skipping", org["id"], sid)
+            else:
+                logger.exception("Reconnect failed for org %s session %s", org["id"], sid)
+        except httpx.RequestError as exc:
+            # Covers ConnectError, ReadError, WriteError, TimeoutException, etc.
+            logger.warning("Org %s session %s — WaSender unreachable at startup (%s), skipping", org["id"], sid, type(exc).__name__)
         except Exception:
             logger.exception("Reconnect failed for org %s session %s", org["id"], sid)
 
