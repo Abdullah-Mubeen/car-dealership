@@ -3,10 +3,13 @@
 Autoflex client smoke test — proves login, environment resolve, and paging work.
 
 Usage:
-    python scripts/test_autoflex.py
+    AUTOFLEX_API_KEY=... AUTOFLEX_USERNAME=... AUTOFLEX_PASSWORD=... \
+        python scripts/test_autoflex.py
 
-Reads .env automatically (AUTOFLEX_* vars). No server needed — it calls the
-Autoflex API directly through app/services/autoflex.py.
+Credentials are read from the environment (not from app config), because real
+credentials live per-dealership in Vault via /autoflex/connect. The bootstrap base
+URL defaults to AUTOFLEX_API_URL from .env. No server needed — it calls the Autoflex
+API directly through app/services/autoflex.py.
 """
 import asyncio
 import os
@@ -19,7 +22,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from app.services.autoflex import get_default_client  # noqa: E402
+from app.services.autoflex import AutoflexClient  # noqa: E402
 
 
 def _ok(msg: str):
@@ -37,7 +40,18 @@ async def main():
     print("  Autoflex Client Smoke Test")
     print(f"{'='*50}\n")
 
-    client = get_default_client()
+    api_key = os.environ.get("AUTOFLEX_API_KEY")
+    username = os.environ.get("AUTOFLEX_USERNAME")
+    password = os.environ.get("AUTOFLEX_PASSWORD")
+    base_url = os.environ.get("AUTOFLEX_API_URL")
+    if not all([api_key, username, password, base_url]):
+        print("  Set AUTOFLEX_API_KEY, AUTOFLEX_USERNAME, AUTOFLEX_PASSWORD to run")
+        print("  (AUTOFLEX_API_URL is read from .env). Skipping.\n")
+        return
+
+    client = AutoflexClient(
+        api_key=api_key, username=username, password=password, base_url=base_url
+    )
 
     # 1. Authenticate
     print("[1] authenticate()")

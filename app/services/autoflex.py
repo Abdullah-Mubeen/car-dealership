@@ -14,14 +14,13 @@ endpoint is intentionally not used — it needs params the token flow doesn't ex
 and a fresh login is a single cheap GET.
 
 Built as a small class (not module functions like `wasender.py`) because each
-dealership has its own credentials and token: the test account comes from settings
-via `get_default_client()`, and per-org clients are constructed directly in #18.
+dealership has its own credentials and token. Per-org clients are built from the
+dealership's Vault credentials via `build_org_client()`.
 """
 import asyncio
 import logging
 import time
 from datetime import datetime
-from functools import lru_cache
 
 import httpx
 
@@ -209,14 +208,33 @@ def _expiry_epoch(token_valid_until: str | None) -> float:
     return min(stated, fallback)
 
 
-@lru_cache
-def get_default_client() -> AutoflexClient:
-    """Singleton client for the account in settings (.env) — used for test runs and
-    single-tenant builds. Per-dealership clients are built directly from Vault creds."""
-    s = get_settings()
+async def build_org_client(org_id: str) -> AutoflexClient:
+    """Construct a client from a dealership's stored (Vault) Autoflex credentials.
+
+    Used by the sync pipeline (#19/#20). Local imports avoid an import cycle, the
+    same way wasender.reconnect_existing_sessions does.
+    """
+    from app.utils.supabase_client import get_svc, vault_read  # local import avoids cycle
+
+    svc = get_svc()
+    org = await asyncio.to_thread(
+        lambda: svc.table("organizations")
+        .select(
+            "autoflex_api_key_id, autoflex_username_id, autoflex_password_id, "
+            "autoflex_api_url, autoflex_enabled"
+        )
+        .eq("id", org_id)
+        .maybe_single()
+        .execute()
+    )
+    d = org.data or {}
+    if not d.get("autoflex_enabled"):
+        raise AutoflexError("Autoflex is not connected for this organization.")
+
+    api_key = await vault_read(d["autoflex_api_key_id"]) if d.get("autoflex_api_key_id") else None
+    username = await vault_read(d["autoflex_username_id"]) if d.get("autoflex_username_id") else None
+    password = await vault_read(d["autoflex_password_id"]) if d.get("autoflex_password_id") else None
+    base_url = d.get("autoflex_api_url") or get_settings().autoflex_api_url
     return AutoflexClient(
-        api_key=s.autoflex_api_key,
-        username=s.autoflex_username,
-        password=s.autoflex_password,
-        base_url=s.autoflex_api_url,
+        api_key=api_key, username=username, password=password, base_url=base_url
     )
