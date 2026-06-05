@@ -258,17 +258,28 @@ async def set_mode(
     user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     svc = get_svc()
+    update: dict = {"mode": body.mode}
+    assigned_to = body.assigned_to
+
+    if body.mode == "human":
+        # Auto-assign to current user if not specified (dealership has single admin)
+        if not assigned_to:
+            assigned_to = user.user_id
+        update["assigned_to"] = assigned_to
+    elif body.mode == "ai":
+        update["assigned_to"] = None
+
     res = await asyncio.to_thread(
         lambda: svc.table("conversations")
-        .update({"mode": body.mode})
+        .update(update)
         .eq("id", conversation_id)
         .eq("org_id", user.org_id)
         .execute()
     )
     if not res.data:
         raise HTTPException(404, "Conversation not found.")
-    logger.info("Conversation %s → mode=%s | org=%s", conversation_id, body.mode, user.org_id)
-    return {"conversation_id": conversation_id, "mode": body.mode}
+    logger.info("Conversation %s → mode=%s assigned_to=%s | org=%s", conversation_id, body.mode, assigned_to, user.org_id)
+    return {"conversation_id": conversation_id, "mode": body.mode, "assigned_to": assigned_to}
 
 
 @router.post("/whatsapp/conversations/{conversation_id}/messages", summary="Agent sends a WhatsApp reply")
@@ -283,7 +294,7 @@ async def agent_reply(
 
     conv = await asyncio.to_thread(
         lambda: svc.table("conversations")
-        .select("id, wa_thread_id")
+        .select("id, wa_thread_id, mode, assigned_to")
         .eq("id", conversation_id)
         .eq("org_id", user.org_id)
         .maybe_single()
@@ -291,6 +302,12 @@ async def agent_reply(
     )
     if not conv.data:
         raise HTTPException(404, "Conversation not found.")
+
+    # Require mode='human' and this agent is assigned
+    if conv.data.get("mode") != "human":
+        raise HTTPException(409, "Conversation is in AI mode — cannot send agent reply.")
+    if conv.data.get("assigned_to") and conv.data["assigned_to"] != user.user_id:
+        raise HTTPException(403, "Conversation is assigned to another agent.")
 
     org = await asyncio.to_thread(
         lambda: svc.table("organizations")
