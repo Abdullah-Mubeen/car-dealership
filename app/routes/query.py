@@ -26,12 +26,12 @@ async def query(
     )
     if not org_row.data:
         raise HTTPException(status_code=403, detail="Organization not found. Re-register via /auth/register.")
-    system_prompt = org_row.data.get("settings", {}).get("system_prompt") or None
-
+    s = org_row.data.get("settings") or {}
     result = await retrieve_and_answer(
         question=req.question,
         org_id=user.org_id,
-        system_prompt=system_prompt,
+        system_prompt=s.get("system_prompt") or None,
+        language=s.get("language") or None,
         top_k=req.top_k,
     )
     logger.info("Query answered with %d chunks | org_id=%s", result.retrieved_chunks, user.org_id)

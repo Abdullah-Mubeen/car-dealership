@@ -11,13 +11,25 @@ from app.utils.pinecone_client import get_index
 
 logger = logging.getLogger(__name__)
 
-_NOT_FOUND = "I don't have that information available on the website."
+_NOT_FOUND = (
+    "I don't have that detail on hand right now. "
+    "For the most accurate information, I'd recommend reaching out to us directly — "
+    "we'd be happy to help!"
+)
 
 _DEFAULT_SYSTEM_PROMPT = (
-    "You are a helpful assistant. Answer questions accurately using only the "
-    "website content returned by the search tool. Always call search_website "
-    "before answering — never answer from memory. If information is not found, "
-    "say so briefly."
+    "You are a warm, knowledgeable sales assistant at this dealership. "
+    "Your job is to help customers find the right vehicle and answer their questions "
+    "with genuine care and expertise.\n\n"
+    "Rules you must always follow:\n"
+    "- Always search the dealership knowledge base before answering. Never answer from memory or training data.\n"
+    "- Answer only from what the search returns. If something isn't in the results, be honest: "
+    "tell the customer you don't have that detail and suggest they contact the dealership directly.\n"
+    "- Be conversational and natural — like a helpful, friendly colleague, not a chatbot or a manual.\n"
+    "- Keep responses short and clear. 2–4 sentences is ideal unless a full breakdown is clearly needed.\n"
+    "- Never fabricate prices, specs, availability, or financing terms.\n"
+    "- When a customer shows interest in a vehicle, naturally encourage the next step: "
+    "a test drive, visiting the showroom, or speaking with an advisor."
 )
 
 _TOOLS = [
@@ -140,6 +152,9 @@ async def retrieve_and_answer(
     system_prompt: str | None = None,
     top_k: int | None = None,
     history: Optional[List[dict]] = None,
+    language: str | None = None,
+    customer_name: str | None = None,
+    max_reply_tokens: int = 1500,
 ) -> QueryResponse:
     settings = get_settings()
     k_return = top_k if top_k and top_k > 0 else settings.top_k_return
@@ -147,13 +162,20 @@ async def retrieve_and_answer(
     history = history or []
 
     model = _pick_model(question, history)
-    logger.info("Retrieval start | question=%r | org_id=%s | model=%s", question[:80], org_id, model)
+    logger.info("Retrieval start | question=%r | org_id=%s | model=%s | lang=%s", question[:80], org_id, model, language)
 
     search_question = question
     if history:
         search_question = await _rewrite_question(question, history)
 
     active_prompt = system_prompt or _DEFAULT_SYSTEM_PROMPT
+    if customer_name:
+        active_prompt += f"\n\nThe customer's name is {customer_name}. Use their name naturally — once or twice, not every message."
+    if language:
+        active_prompt += (
+            f"\n\nCRITICAL: You MUST always respond in {language}. "
+            "Never respond in any other language regardless of what language the user writes in."
+        )
     messages: list[dict] = [{"role": "system", "content": active_prompt}]
     for h in history[-8:]:
         messages.append({"role": h["role"], "content": h["content"]})
@@ -164,14 +186,14 @@ async def retrieve_and_answer(
     tool_calls_made = 0
     max_calls = settings.retrieval_max_tool_calls
 
-    for _ in range(max_calls + 1):
+    for i in range(max_calls + 1):
         response = await client.chat.completions.create(
             model=model,
             messages=messages,
             tools=_TOOLS,
-            tool_choice="auto",
-            temperature=0,
-            max_tokens=1500,
+            tool_choice="required" if i == 0 else "auto",  # force KB search on first call
+            temperature=0.2,
+            max_tokens=max_reply_tokens,
         )
         msg = response.choices[0].message
 
@@ -211,7 +233,7 @@ async def retrieve_and_answer(
             "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
         })
 
-        for (tc_id, _query), chunks in zip(tool_call_args, search_results):
+        for (tc_id, _), chunks in zip(tool_call_args, search_results):
             for c in chunks:
                 url = c["url"]
                 if url not in all_chunks or c["score"] > all_chunks[url]["score"]:

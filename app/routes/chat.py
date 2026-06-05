@@ -38,7 +38,7 @@ async def _load_session(session_id: str, org_id: str) -> list[dict] | None:
     return result.data[0]["history"]
 
 
-async def _fetch_system_prompt(org_id: str) -> str | None:
+async def _fetch_ai_settings(org_id: str) -> dict:
     svc = get_svc()
     result = await asyncio.to_thread(
         lambda: svc.table("organizations")
@@ -49,7 +49,8 @@ async def _fetch_system_prompt(org_id: str) -> str | None:
     )
     if not result.data:
         raise HTTPException(status_code=403, detail="Organization not found. Re-register via /auth/register.")
-    return result.data.get("settings", {}).get("system_prompt") or None
+    s = result.data.get("settings") or {}
+    return {"system_prompt": s.get("system_prompt") or None, "language": s.get("language") or None}
 
 
 async def _insert_session(
@@ -122,13 +123,12 @@ async def chat(
     if is_new:
         session_id = _new_session_id()
         history = []
-        system_prompt = await _fetch_system_prompt(user.org_id)
+        ai_settings = await _fetch_ai_settings(user.org_id)
     else:
         session_id = req.session_id
-        # Parallelise: session load and org fetch are independent
-        history, system_prompt = await asyncio.gather(
+        history, ai_settings = await asyncio.gather(
             _load_session(session_id, user.org_id),
-            _fetch_system_prompt(user.org_id),
+            _fetch_ai_settings(user.org_id),
         )
         if history is None:
             raise HTTPException(status_code=404, detail="Session not found.")
@@ -136,7 +136,8 @@ async def chat(
     result = await retrieve_and_answer(
         question=req.message,
         org_id=user.org_id,
-        system_prompt=system_prompt,
+        system_prompt=ai_settings["system_prompt"],
+        language=ai_settings["language"],
         history=history,
     )
 

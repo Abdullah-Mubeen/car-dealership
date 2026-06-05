@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -84,3 +84,30 @@ class HealthResponse(BaseModel):
     pinecone: bool
     openai: bool
     timestamp: datetime
+
+
+# --- WhatsApp / WaSender ---
+
+class WhatsAppConnect(BaseModel):
+    phone_number: str  # dealership's WhatsApp number, e.g. "923362579505" or "+923362579505"
+
+
+class WhatsAppConnectResponse(BaseModel):
+    session_id: int
+    status: str
+    qr: Optional[str] = None  # QR string to render client-side; null when already connected
+
+
+class WhatsAppStatus(BaseModel):
+    status: str
+    session_id: Optional[int] = None
+    phone_number: Optional[str] = None
+
+
+class ConversationModeUpdate(BaseModel):
+    mode: Literal["ai", "human"]
+    assigned_to: Optional[str] = None  # agent user_id when mode='human'
+
+
+class AgentReply(BaseModel):
+    content: str
