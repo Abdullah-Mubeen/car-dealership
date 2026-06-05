@@ -48,6 +48,17 @@ class Settings(BaseSettings):
     wasender_base_url: str = "https://www.wasenderapi.com/api"
     public_base_url: Optional[str] = None  # our public https base, for webhook registration
 
+    # Autoflex (CRM / DMS — vehicle inventory knowledge base)
+    # Per-dealership creds live in Vault in production; these .env values are the
+    # default/test account used while building and for single-tenant test runs.
+    autoflex_api_key: Optional[str] = None
+    autoflex_username: Optional[str] = None
+    autoflex_password: Optional[str] = None
+    # Bootstrap base URL. The authoritative api_url is returned by /authenticate
+    # (and /util/environment) and is used for all calls after login — never hardcode
+    # the test '.work' host beyond this bootstrap value.
+    autoflex_api_url: Optional[str] = None
+
     # App
     log_level: str = "INFO"
 
