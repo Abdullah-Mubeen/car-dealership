@@ -152,6 +152,7 @@ async def trigger_sync(
         if oid in sync_running:
             already_running.append(oid)
         else:
+            sync_running.add(oid)  # mark eagerly — before task starts — to prevent double-trigger
             background_tasks.add_task(_run_sync, oid)
             started.append(oid)
 
