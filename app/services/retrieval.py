@@ -40,8 +40,10 @@ _TOOLS = [
             "description": (
                 "Search the dealership knowledge base — vehicle stock, prices, specs, colors, variants, "
                 "availability, financing, and website content. "
-                "Use the EXACT model name from the user's question. "
-                "'Corolla X' and 'Corolla Cross' are different — never substitute one for the other."
+                "Write descriptive queries, not single generic words. "
+                "For general questions use phrases like 'available cars for sale' or 'all vehicles in stock'. "
+                "For specific vehicles use the EXACT model name from the user's question — "
+                "'Corolla X' and 'Corolla Cross' are different, never substitute."
             ),
             "parameters": {
                 "type": "object",

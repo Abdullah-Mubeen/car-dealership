@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     # Retrieval
     top_k_fetch: int = 20
     top_k_return: int = 6
-    similarity_threshold: float = 0.35
+    similarity_threshold: float = 0.25
     retrieval_max_tool_calls: int = 6
 
     # Supabase
