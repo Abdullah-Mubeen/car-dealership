@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     wasender_base_url: str = "https://www.wasenderapi.com/api"
     public_base_url: Optional[str] = None  # our public https base, for webhook registration
 
+    # Autoflex (CRM / DMS — vehicle inventory knowledge base)
+    autoflex_api_url: Optional[str] = None
+    autoflex_sync_secret: Optional[str] = None  # shared secret for the cron sync endpoint
+
     # App
     log_level: str = "INFO"
 
