@@ -106,6 +106,7 @@ class WhatsAppStatus(BaseModel):
 
 class ConversationModeUpdate(BaseModel):
     mode: Literal["ai", "human"]
+    assigned_to: Optional[str] = None  # agent user_id when mode='human'
 
 
 class AgentReply(BaseModel):

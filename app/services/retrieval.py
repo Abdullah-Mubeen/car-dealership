@@ -38,7 +38,8 @@ _TOOLS = [
         "function": {
             "name": "search_website",
             "description": (
-                "Search the website for car info — colors, prices, specs, variants, availability, financing. "
+                "Search the dealership knowledge base — vehicle stock, prices, specs, colors, variants, "
+                "availability, financing, and website content. "
                 "Use the EXACT model name from the user's question. "
                 "'Corolla X' and 'Corolla Cross' are different — never substitute one for the other."
             ),
