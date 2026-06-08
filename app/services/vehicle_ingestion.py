@@ -197,8 +197,7 @@ def _is_published(v: dict) -> bool:
     return True
 
 
-async def _get_or_create_autoflex_doc(org_id: str) -> str:
-    """Return the persistent kb_documents id for this org's vehicle catalog."""
+async def _get_or_create_autoflex_doc(org_id: str, source_url: str) -> str:
     svc = get_svc()
     result = await asyncio.to_thread(
         lambda: svc.table("kb_documents")
@@ -213,7 +212,7 @@ async def _get_or_create_autoflex_doc(org_id: str) -> str:
 
     doc = await asyncio.to_thread(
         lambda: svc.table("kb_documents")
-        .insert({"org_id": org_id, "source_type": "autoflex", "status": "processing"})
+        .insert({"org_id": org_id, "source_type": "autoflex", "source_url": source_url, "status": "processing"})
         .execute()
     )
     return doc.data[0]["id"]
@@ -238,7 +237,7 @@ async def sync_vehicles(org_id: str, client: AutoflexClient) -> dict:
     index = get_index()
     synced_at = datetime.now(timezone.utc).isoformat()
 
-    kb_doc_id = await _get_or_create_autoflex_doc(org_id)
+    kb_doc_id = await _get_or_create_autoflex_doc(org_id, client._api_url)
     existing = await _load_existing(org_id, kb_doc_id)
     lookups = await fetch_util_lookups(client)
 
