@@ -50,6 +50,7 @@ class Settings(BaseSettings):
 
     # Autoflex (CRM / DMS — vehicle inventory knowledge base)
     autoflex_api_url: Optional[str] = None
+    autoflex_sync_secret: Optional[str] = None  # shared secret for the cron sync endpoint
 
     # App
     log_level: str = "INFO"

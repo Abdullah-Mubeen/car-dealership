@@ -1,21 +1,23 @@
-"""Admin endpoints to connect a dealership's Autoflex account and check status.
+"""Autoflex endpoints: connect / status (JWT-protected) and sync (secret-protected).
 
-Credentials are validated with a real login first, then stored encrypted in
-Supabase Vault — only the vault ids live on the organizations row. This mirrors the
-WhatsApp/WaSender connect flow so the security model stays consistent.
+The sync endpoint lives on cron_router, which is registered in main.py WITHOUT the
+global JWT dependency so an external scheduler can call it with a shared secret.
 """
 import asyncio
 import logging
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 from pydantic import BaseModel
 
 from app.config import get_settings
 from app.middleware.auth import CurrentUser, get_current_user, require_role
-from app.services.autoflex import AutoflexClient, AutoflexError
+from app.services.autoflex import AutoflexClient, AutoflexError, build_org_client
+from app.services.vehicle_ingestion import sync_running, sync_vehicles
 from app.utils.supabase_client import get_svc, vault_write
 
 router = APIRouter(tags=["Autoflex"])
+cron_router = APIRouter(tags=["Autoflex"])
 logger = logging.getLogger(__name__)
 
 
@@ -94,3 +96,63 @@ async def status(user: CurrentUser = Depends(get_current_user)) -> AutoflexStatu
         api_url=d.get("autoflex_api_url"),
         last_sync_at=d.get("autoflex_last_sync_at"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Cron-triggered sync endpoint  (issue #21)
+# ---------------------------------------------------------------------------
+
+class SyncTrigger(BaseModel):
+    org_id: Optional[str] = None  # omit to sync all autoflex-enabled orgs
+
+
+async def _enabled_org_ids() -> list[str]:
+    svc = get_svc()
+    result = await asyncio.to_thread(
+        lambda: svc.table("organizations")
+        .select("id")
+        .eq("autoflex_enabled", True)
+        .execute()
+    )
+    return [r["id"] for r in (result.data or [])]
+
+
+async def _run_sync(org_id: str) -> None:
+    sync_running.add(org_id)
+    try:
+        client = await build_org_client(org_id)
+        await sync_vehicles(org_id, client)
+    except Exception:
+        logger.exception("Vehicle sync failed for org=%s", org_id)
+    finally:
+        sync_running.discard(org_id)
+
+
+@cron_router.post(
+    "/autoflex/sync",
+    summary="Trigger vehicle catalog sync (cron / external scheduler)",
+)
+async def trigger_sync(
+    body: SyncTrigger,
+    background_tasks: BackgroundTasks,
+    x_sync_secret: str | None = Header(default=None),
+) -> dict:
+    """Protected by X-Sync-Secret header. Safe to call repeatedly — already-running
+    orgs are skipped. Omit org_id to sync all autoflex-enabled dealerships."""
+    settings = get_settings()
+    if not settings.autoflex_sync_secret:
+        raise HTTPException(503, "AUTOFLEX_SYNC_SECRET is not configured on this server.")
+    if x_sync_secret != settings.autoflex_sync_secret:
+        raise HTTPException(401, "Invalid or missing X-Sync-Secret header.")
+
+    org_ids = [body.org_id] if body.org_id else await _enabled_org_ids()
+
+    started, already_running = [], []
+    for oid in org_ids:
+        if oid in sync_running:
+            already_running.append(oid)
+        else:
+            background_tasks.add_task(_run_sync, oid)
+            started.append(oid)
+
+    return {"started": started, "already_running": already_running}
