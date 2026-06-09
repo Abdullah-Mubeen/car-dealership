@@ -141,3 +141,36 @@ def me(authorization: str = Header(...)):
         "org_id": resp.user.app_metadata.get("org_id"),
         "role": resp.user.app_metadata.get("role"),
     }
+
+
+class ForgotPasswordIn(BaseModel):
+    email: str
+
+
+class ResetPasswordIn(BaseModel):
+    access_token: str
+    new_password: str
+
+
+@router.post("/auth/forgot-password", status_code=200)
+def forgot_password(req: ForgotPasswordIn):
+    s = get_settings()
+    redirect_to = f"{s.frontend_url}/reset-password"
+    try:
+        _anon.auth.reset_password_for_email(req.email, {"redirect_to": redirect_to})
+    except Exception:
+        pass  # never reveal whether the email exists
+    return {"message": "If that email is registered, a reset link has been sent."}
+
+
+@router.post("/auth/reset-password", status_code=200)
+def reset_password(req: ResetPasswordIn):
+    try:
+        user_resp = _svc.auth.get_user(req.access_token)
+        _svc.auth.admin.update_user_by_id(
+            str(user_resp.user.id),
+            {"password": req.new_password},
+        )
+    except Exception:
+        raise HTTPException(400, "Invalid or expired reset token.")
+    return {"message": "Password updated successfully."}

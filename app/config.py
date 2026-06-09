@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     autoflex_api_url: Optional[str] = None
     autoflex_sync_secret: Optional[str] = None  # shared secret for the cron sync endpoint
 
+    # Email (Resend — https://resend.com)
+    resend_api_key: Optional[str] = None
+    email_from: str = "noreply@autoreplyai.nl"
+    frontend_url: str = "https://app.autoreplyai.nl"
+
     # App
     log_level: str = "INFO"
 
