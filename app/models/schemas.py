@@ -1,6 +1,7 @@
 from datetime import datetime
 from enum import Enum
 from typing import List, Literal, Optional
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -106,7 +107,7 @@ class WhatsAppStatus(BaseModel):
 
 class ConversationModeUpdate(BaseModel):
     mode: Literal["ai", "human"]
-    assigned_to: Optional[str] = None  # agent user_id when mode='human'
+    assigned_to: Optional[UUID] = None  # agent user_id when mode='human'
 
 
 class AgentReply(BaseModel):

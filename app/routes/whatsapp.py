@@ -7,6 +7,7 @@ session id + API key, so our restarts never require a re-scan — `connect` retu
 """
 import asyncio
 import logging
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -253,16 +254,15 @@ async def disconnect(user: CurrentUser = require_role("admin")) -> dict:
 
 @router.patch("/whatsapp/conversations/{conversation_id}", summary="Switch a conversation between AI and human")
 async def set_mode(
-    conversation_id: str,
+    conversation_id: UUID,
     body: ConversationModeUpdate,
     user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     svc = get_svc()
     update: dict = {"mode": body.mode}
-    assigned_to = body.assigned_to
+    assigned_to = str(body.assigned_to) if body.assigned_to else None
 
     if body.mode == "human":
-        # Auto-assign to current user if not specified (dealership has single admin)
         if not assigned_to:
             assigned_to = user.user_id
         update["assigned_to"] = assigned_to
@@ -272,19 +272,19 @@ async def set_mode(
     res = await asyncio.to_thread(
         lambda: svc.table("conversations")
         .update(update)
-        .eq("id", conversation_id)
+        .eq("id", str(conversation_id))
         .eq("org_id", user.org_id)
         .execute()
     )
     if not res.data:
         raise HTTPException(404, "Conversation not found.")
     logger.info("Conversation %s → mode=%s assigned_to=%s | org=%s", conversation_id, body.mode, assigned_to, user.org_id)
-    return {"conversation_id": conversation_id, "mode": body.mode, "assigned_to": assigned_to}
+    return {"conversation_id": str(conversation_id), "mode": body.mode, "assigned_to": assigned_to}
 
 
 @router.post("/whatsapp/conversations/{conversation_id}/messages", summary="Agent sends a WhatsApp reply")
 async def agent_reply(
-    conversation_id: str,
+    conversation_id: UUID,
     body: AgentReply,
     user: CurrentUser = Depends(get_current_user),
 ) -> dict:
@@ -295,7 +295,7 @@ async def agent_reply(
     conv = await asyncio.to_thread(
         lambda: svc.table("conversations")
         .select("id, wa_thread_id, mode, assigned_to")
-        .eq("id", conversation_id)
+        .eq("id", str(conversation_id))
         .eq("org_id", user.org_id)
         .maybe_single()
         .execute()
