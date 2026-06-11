@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     email_from: str = "noreply@autoreplyai.nl"
     frontend_url: str = "https://app.autoreplyai.nl"
 
+    # PDF ingestion
+    pdf_max_size_mb: int = 50
+    pdf_vision_enabled: bool = True   # GPT-4o Vision — only invoked when meaningful images exist
+    pdf_max_images: int = 20          # cap per PDF to control cost
+    pdf_min_image_px: int = 150       # images smaller than N×N are skipped (logos, decorations)
+
     # App
     log_level: str = "INFO"
 

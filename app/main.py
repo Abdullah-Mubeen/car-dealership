@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.middleware.auth import get_current_user
-from app.routes import auth, autoflex, chat, org, query, scraper, system, webhook, whatsapp
+from app.routes import auth, autoflex, chat, org, pdf, query, scraper, system, webhook, whatsapp
 from app.routes.autoflex import cron_router as autoflex_cron_router
 from app.services import wasender
 from app.utils.pinecone_client import ensure_index
@@ -66,6 +66,7 @@ app.include_router(autoflex_cron_router, prefix="/ragbridge")  # cron sync (X-Sy
 # Protected — valid JWT + org_id required
 app.include_router(org.router,      prefix="/ragbridge",                          dependencies=_auth)
 app.include_router(scraper.router,  prefix="/ragbridge", tags=["Ingestion"],      dependencies=_auth)
+app.include_router(pdf.router,      prefix="/ragbridge", tags=["Ingestion"],      dependencies=_auth)
 app.include_router(query.router,    prefix="/ragbridge", tags=["Search"],         dependencies=_auth)
 app.include_router(chat.router,     prefix="/ragbridge", tags=["Conversations"],  dependencies=_auth)
 app.include_router(whatsapp.router, prefix="/ragbridge",                          dependencies=_auth)

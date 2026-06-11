@@ -112,3 +112,21 @@ class ConversationModeUpdate(BaseModel):
 
 class AgentReply(BaseModel):
     content: str
+    
+# --- PDF ingestion ---
+
+class PdfUploadResponse(BaseModel):
+    job_id: str
+    status: JobStatus
+    filename: str
+    chunks_indexed: int = 0
+    message: str = ""
+
+
+class PdfDocument(BaseModel):
+    id: str
+    title: Optional[str]
+    filename: str
+    status: str
+    chunk_count: int
+    created_at: str
