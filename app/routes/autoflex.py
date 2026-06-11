@@ -157,3 +157,29 @@ async def trigger_sync(
             started.append(oid)
 
     return {"started": started, "already_running": already_running}
+
+
+@router.post("/autoflex/sync/trigger", summary="Manual sync trigger (JWT protected)")
+async def manual_sync_trigger(
+    background_tasks: BackgroundTasks,
+    user: CurrentUser = require_role("admin"),
+) -> dict:
+    """Allows frontend to trigger a sync for their own org. No secret needed — JWT handles auth."""
+    org_id = user.org_id
+    if org_id in sync_running:
+        return {"started": [], "already_running": [org_id]}
+    sync_running.add(org_id)
+    background_tasks.add_task(_run_sync, org_id)
+    return {"started": [org_id], "already_running": []}
+
+
+async def scheduled_sync_all() -> None:
+    """Called by APScheduler every 4 hours — syncs all autoflex-enabled orgs."""
+    org_ids = await _enabled_org_ids()
+    if not org_ids:
+        return
+    for oid in org_ids:
+        if oid not in sync_running:
+            sync_running.add(oid)
+            asyncio.create_task(_run_sync(oid))
+    logger.info("Scheduled sync dispatched | orgs=%s", org_ids)

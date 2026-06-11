@@ -1,13 +1,14 @@
 import logging
 from contextlib import asynccontextmanager
 
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.middleware.auth import get_current_user
 from app.routes import auth, autoflex, chat, org, pdf, query, scraper, system, webhook, whatsapp
-from app.routes.autoflex import cron_router as autoflex_cron_router
+from app.routes.autoflex import cron_router as autoflex_cron_router, scheduled_sync_all
 from app.services import wasender
 from app.utils.pinecone_client import ensure_index
 
@@ -27,7 +28,15 @@ async def lifespan(app: FastAPI):
         await wasender.reconnect_existing_sessions()
     except Exception:
         logger.exception("WhatsApp reconnect on startup failed (non-fatal)")
+
+    scheduler = AsyncIOScheduler()
+    scheduler.add_job(scheduled_sync_all, "interval", hours=4)
+    scheduler.start()
+    logger.info("Autoflex auto-sync scheduled every 4 hours")
+
     yield
+
+    scheduler.shutdown(wait=False)
     logger.info("RagBridge shut down.")
 
 
