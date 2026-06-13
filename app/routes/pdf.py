@@ -36,19 +36,6 @@ async def upload_pdf(
 
     svc = get_svc()
 
-    existing = await asyncio.to_thread(
-        lambda: svc.table("kb_documents")
-        .select("id, file_path")
-        .eq("org_id", user.org_id)
-        .eq("source_type", "pdf")
-        .execute()
-    )
-    for row in (existing.data or []):
-        await delete_pdf_vectors(row["id"], user.org_id)
-        await _storage_delete(svc, row.get("file_path") or "")
-        state.jobs.pop(row["id"], None)
-        logger.info("Replaced existing PDF doc=%s org=%s", row["id"], user.org_id)
-
     safe_name = re.sub(r"[^a-zA-Z0-9._\-]", "_", file.filename)
     storage_path = f"orgs/{user.org_id}/docs/{uuid.uuid4()}_{safe_name}"
     try:
