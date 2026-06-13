@@ -16,7 +16,10 @@ from app.config import get_settings
 from app.middleware.auth import CurrentUser, get_current_user, require_role
 from app.models.schemas import (
     AgentReply,
+    ConversationMessages,
     ConversationModeUpdate,
+    ConversationSummary,
+    MessageItem,
     WhatsAppConnect,
     WhatsAppConnectResponse,
     WhatsAppStatus,
@@ -248,6 +251,66 @@ async def disconnect(user: CurrentUser = require_role("admin")) -> dict:
         .execute()
     )
     return {"disconnected": True}
+
+
+# --- Conversations ---
+
+@router.get("/whatsapp/conversations", response_model=list[ConversationSummary], summary="List all conversations for this org")
+async def list_conversations(user: CurrentUser = Depends(get_current_user)) -> list[ConversationSummary]:
+    svc = get_svc()
+    result = await asyncio.to_thread(
+        lambda: svc.table("conversations")
+        .select("id, mode, assigned_to, created_at, leads(phone, name)")
+        .eq("org_id", user.org_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
+    return [
+        ConversationSummary(
+            id=row["id"],
+            lead_phone=(row.get("leads") or {}).get("phone"),
+            lead_name=(row.get("leads") or {}).get("name"),
+            mode=row.get("mode") or "ai",
+            assigned_to=row.get("assigned_to"),
+            created_at=row["created_at"],
+        )
+        for row in (result.data or [])
+    ]
+
+
+@router.get("/whatsapp/conversations/{conversation_id}/messages", response_model=ConversationMessages, summary="Get all messages for a conversation")
+async def get_conversation_messages(
+    conversation_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> ConversationMessages:
+    svc = get_svc()
+    conv = await asyncio.to_thread(
+        lambda: svc.table("conversations")
+        .select("id, mode, assigned_to, created_at, leads(phone, name)")
+        .eq("id", str(conversation_id))
+        .eq("org_id", user.org_id)
+        .maybe_single()
+        .execute()
+    )
+    if not conv.data:
+        raise HTTPException(404, "Conversation not found.")
+
+    msgs = await asyncio.to_thread(
+        lambda: svc.table("messages")
+        .select("id, role, content, created_at")
+        .eq("conversation_id", str(conversation_id))
+        .order("created_at")
+        .execute()
+    )
+    lead = conv.data.get("leads") or {}
+    return ConversationMessages(
+        id=conv.data["id"],
+        lead_phone=lead.get("phone"),
+        lead_name=lead.get("name"),
+        mode=conv.data.get("mode") or "ai",
+        messages=[MessageItem(**m) for m in (msgs.data or [])],
+        created_at=conv.data["created_at"],
+    )
 
 
 # --- Human takeover ---
