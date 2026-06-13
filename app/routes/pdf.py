@@ -122,6 +122,29 @@ async def pdf_status(
     )
 
 
+@router.get("/ingestion/pdfs", response_model=list[PdfDocument], summary="List all PDFs uploaded by this org")
+async def list_pdfs(user: CurrentUser = Depends(get_current_user)) -> list[PdfDocument]:
+    svc = get_svc()
+    result = await asyncio.to_thread(
+        lambda: svc.table("kb_documents")
+        .select("id, file_path, status, chunk_count, created_at")
+        .eq("org_id", user.org_id).eq("source_type", "pdf")
+        .order("created_at", desc=True)
+        .execute()
+    )
+    return [
+        PdfDocument(
+            id=row["id"],
+            title=PurePosixPath(row.get("file_path", "").split("/")[-1]).stem.replace("_", " ").replace("-", " ").title() or None,
+            filename=row.get("file_path", "").split("/")[-1],
+            status=row["status"],
+            chunk_count=row.get("chunk_count") or 0,
+            created_at=row["created_at"],
+        )
+        for row in (result.data or [])
+    ]
+
+
 @router.get("/ingestion/pdf", response_model=PdfDocument, summary="Get this org's current PDF")
 async def get_pdf(user: CurrentUser = Depends(get_current_user)) -> PdfDocument:
     svc = get_svc()

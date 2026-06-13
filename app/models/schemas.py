@@ -130,3 +130,30 @@ class PdfDocument(BaseModel):
     status: str
     chunk_count: int
     created_at: str
+
+
+# --- WhatsApp conversations ---
+
+class MessageItem(BaseModel):
+    id: str
+    role: str
+    content: str
+    created_at: str
+
+
+class ConversationSummary(BaseModel):
+    id: str
+    lead_phone: Optional[str] = None
+    lead_name: Optional[str] = None
+    mode: str
+    assigned_to: Optional[str] = None
+    created_at: str
+
+
+class ConversationMessages(BaseModel):
+    id: str
+    lead_phone: Optional[str] = None
+    lead_name: Optional[str] = None
+    mode: str
+    messages: List[MessageItem]
+    created_at: str
