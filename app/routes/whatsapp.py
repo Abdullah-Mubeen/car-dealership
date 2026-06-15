@@ -388,8 +388,8 @@ async def agent_reply(
         lambda: svc.table("messages")
         .insert(
             {
-                "conversation_id": conversation_id,
-                "org_id": user.org_id,
+                "conversation_id": str(conversation_id),
+                "org_id": str(user.org_id),
                 "role": "agent",
                 "content": body.content,
             }
