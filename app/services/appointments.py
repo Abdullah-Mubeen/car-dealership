@@ -43,7 +43,11 @@ async def maybe_create_appointment(
     if lead_id:
         row["lead_id"] = lead_id
 
-    await asyncio.to_thread(lambda: svc.table("appointments").insert(row).execute())
+    try:
+        await asyncio.to_thread(lambda: svc.table("appointments").insert(row).execute())
+    except Exception:
+        logger.exception("Appointment insert failed | org=%s type=%s lead=%s row=%s", org["id"], appt_type, lead_id, row)
+        return
     await dashboard_notify(org["id"], lead_id, "appointment_created")
     logger.info("Appointment created | org=%s type=%s lead=%s", org["id"], appt_type, lead_id)
 

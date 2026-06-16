@@ -153,9 +153,10 @@ async def chat(
         {"role": "assistant", "content": result.answer},
     ]
 
-    if result.appointment_type:
+    if result.appointment_intents:
         org = {"id": user.org_id, "services": ai_settings["services"]}
-        await maybe_create_appointment(org, None, result.appointment_type, result.appointment_notes or req.message)
+        for intent in result.appointment_intents:
+            await maybe_create_appointment(org, None, intent.type, intent.notes or req.message)
 
     if is_new:
         await _insert_session(session_id, user.org_id, user.user_id, updated_history)

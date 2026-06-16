@@ -82,13 +82,10 @@ _TOOLS = _TOOLS_GATHER + [
             "name": "create_appointment",
             "description": (
                 "Signal that the customer explicitly wants to book or schedule a specific service. "
-                "Call this the moment the customer expresses booking intent — you may call it in the "
-                "same response as get_services (parallel call). "
-                "Only call this when the customer directly requests booking — e.g. 'I need maintenance', "
-                "'book me a test drive', 'I want an oil change'. "
-                "Do NOT call this when the customer is just asking about services, prices, or availability. "
-                "Use the exact service type string from the get_services list, or your best match if "
-                "get_services hasn't returned yet."
+                "Only call this AFTER get_services has returned — use the exact 'type' string from that list. "
+                "Call when the customer directly requests booking — e.g. 'I need maintenance', "
+                "'book me a test drive', 'I want an oil change', 'ik wil een onderhoudsbeurt'. "
+                "Do NOT call this when the customer is just asking about services, prices, or availability."
             ),
             "parameters": {
                 "type": "object",
@@ -240,9 +237,10 @@ async def retrieve_and_answer(
     max_calls = settings.retrieval_max_tool_calls
 
     for i in range(max_calls + 1):
-        # All tools available from first call so model can call get_services and
-        # create_appointment in parallel when booking intent is clear on the first turn.
-        tools_this_call = _TOOLS
+        # i=0: gather only — model must call get_services to see the org's actual type strings
+        #       before create_appointment is available. Prevents type guessing.
+        # i≥1: full tools — model can now call create_appointment with the exact type it saw.
+        tools_this_call = _TOOLS_GATHER if i == 0 else _TOOLS
         response = await client.chat.completions.create(
             model=model,
             messages=messages,
