@@ -238,8 +238,23 @@ async def retrieve_and_answer(
 
         for tc in msg.tool_calls:
             if tc.function.name == "get_services":
-                enabled = [s for s in (services or []) if s.get("enabled", True)]
-                tc_results[tc.id] = json.dumps(enabled)
+                formatted = []
+                for s in (services or []):
+                    if not s.get("enabled", True):
+                        continue
+                    if s.get("auto_schedule") and s.get("booking_url"):
+                        formatted.append({
+                            "service": s.get("label", s.get("type")),
+                            "action": "share_booking_link",
+                            "booking_url": s["booking_url"],
+                        })
+                    else:
+                        formatted.append({
+                            "service": s.get("label", s.get("type")),
+                            "action": "collect_details",
+                            "instruction": "Ask the customer for their preferred date/time and any relevant details (e.g. vehicle registration, mileage). Confirm the team will contact them to finalise.",
+                        })
+                tc_results[tc.id] = json.dumps(formatted)
             else:
                 try:
                     args = json.loads(tc.function.arguments)
