@@ -3,6 +3,8 @@ import logging
 from typing import Literal, Optional
 from uuid import UUID
 
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from postgrest.exceptions import APIError
 from pydantic import BaseModel
@@ -24,6 +26,7 @@ _TRANSITIONS: dict[str, set] = {
 
 class AppointmentStatusUpdate(BaseModel):
     status: Literal["confirmed", "completed", "cancelled"]
+    scheduled_at: Optional[datetime] = None  # required when confirming
 
 
 @router.get("/appointments")
@@ -93,11 +96,17 @@ async def update_appointment_status(
     old_status = current.data["status"]
     if body.status not in _TRANSITIONS.get(old_status, set()):
         raise HTTPException(422, f"Cannot move from '{old_status}' to '{body.status}'.")
+    if body.status == "confirmed" and not body.scheduled_at:
+        raise HTTPException(422, "scheduled_at is required when confirming an appointment.")
+
+    update: dict = {"status": body.status}
+    if body.scheduled_at:
+        update["scheduled_at"] = body.scheduled_at.isoformat()
 
     try:
         result = await asyncio.to_thread(
             lambda: svc.table("appointments")
-            .update({"status": body.status})
+            .update(update)
             .eq("id", str(appointment_id))
             .execute()
         )
