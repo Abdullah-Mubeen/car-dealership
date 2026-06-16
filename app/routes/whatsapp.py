@@ -374,7 +374,7 @@ async def agent_reply(
 
     org = await asyncio.to_thread(
         lambda: svc.table("organizations")
-        .select("wasender_api_key_id")
+        .select("wasender_api_key_id, wasender_session_id")
         .eq("id", user.org_id)
         .maybe_single()
         .execute()
@@ -403,9 +403,33 @@ async def agent_reply(
     try:
         await wasender.send_text(api_key, to, body.content)
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            502,
-            f"WhatsApp delivery failed ({exc.response.status_code}): {exc.response.text[:300]}",
-        ) from exc
+        if exc.response.status_code != 401:
+            raise HTTPException(
+                502,
+                f"WhatsApp delivery failed ({exc.response.status_code}): {exc.response.text[:300]}",
+            ) from exc
+        # Stale API key — refresh from WaSender and retry once
+        session_id = org.data.get("wasender_session_id")
+        if not session_id:
+            raise HTTPException(502, "WhatsApp session not found — reconnect via settings.") from exc
+        try:
+            detail = await wasender.get_session(session_id)
+            fresh_key = detail.get("api_key")
+            if not fresh_key:
+                raise HTTPException(502, "Could not refresh WhatsApp API key — reconnect via settings.") from exc
+            new_key_id = await vault_write(f"wasender_apikey_{user.org_id}", fresh_key)
+            await asyncio.to_thread(
+                lambda: svc.table("organizations")
+                .update({"wasender_api_key_id": new_key_id})
+                .eq("id", user.org_id)
+                .execute()
+            )
+            await wasender.send_text(fresh_key, to, body.content)
+            logger.info("API key refreshed and message resent | org=%s", user.org_id)
+        except httpx.HTTPStatusError as retry_exc:
+            raise HTTPException(
+                502,
+                f"WhatsApp delivery failed after key refresh: {retry_exc.response.text[:200]}",
+            ) from retry_exc
     logger.info("Agent reply sent | conv=%s | org=%s", conversation_id, user.org_id)
     return {"conversation_id": conversation_id, "sent": True}
