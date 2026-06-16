@@ -4,6 +4,7 @@ from typing import Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from postgrest.exceptions import APIError
 from pydantic import BaseModel
 
 from app.middleware.auth import CurrentUser, get_current_user
@@ -39,10 +40,13 @@ async def list_appointments(
         .order("scheduled_at")
     )
     if status:
-        q = q.eq("status", status)
+        q = q.eq("status", status.strip().lower())
     if type:
-        q = q.eq("type", type)
-    result = await asyncio.to_thread(lambda: q.execute())
+        q = q.eq("type", type.strip().lower().replace(" ", "_"))
+    try:
+        result = await asyncio.to_thread(lambda: q.execute())
+    except APIError as e:
+        raise HTTPException(422, detail=e.message)
     return result.data or []
 
 
@@ -52,14 +56,17 @@ async def get_appointment(
     user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     svc = get_svc()
-    result = await asyncio.to_thread(
-        lambda: svc.table("appointments")
-        .select("*, leads(name, phone)")
-        .eq("id", str(appointment_id))
-        .eq("org_id", user.org_id)
-        .maybe_single()
-        .execute()
-    )
+    try:
+        result = await asyncio.to_thread(
+            lambda: svc.table("appointments")
+            .select("*, leads(name, phone)")
+            .eq("id", str(appointment_id))
+            .eq("org_id", user.org_id)
+            .maybe_single()
+            .execute()
+        )
+    except APIError as e:
+        raise HTTPException(422, detail=e.message)
     if not result.data:
         raise HTTPException(404, "Appointment not found.")
     return result.data
@@ -87,12 +94,15 @@ async def update_appointment_status(
     if body.status not in _TRANSITIONS.get(old_status, set()):
         raise HTTPException(422, f"Cannot move from '{old_status}' to '{body.status}'.")
 
-    result = await asyncio.to_thread(
-        lambda: svc.table("appointments")
-        .update({"status": body.status})
-        .eq("id", str(appointment_id))
-        .execute()
-    )
+    try:
+        result = await asyncio.to_thread(
+            lambda: svc.table("appointments")
+            .update({"status": body.status})
+            .eq("id", str(appointment_id))
+            .execute()
+        )
+    except APIError as e:
+        raise HTTPException(422, detail=e.message)
 
     lead = current.data.get("leads") or {}
     phone = lead.get("phone") if isinstance(lead, dict) else None

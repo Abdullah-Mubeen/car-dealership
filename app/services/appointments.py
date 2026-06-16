@@ -108,14 +108,17 @@ async def whatsapp_notify(org_id: str, phone: str, message: str) -> None:
 
 
 async def dashboard_notify(org_id: str, lead_id: str | None, ntype: str) -> None:
-    await asyncio.to_thread(
-        lambda: get_svc().table("notifications").insert({
-            "org_id": org_id,
-            "lead_id": lead_id,
-            "type": ntype,
-            "channel": "dashboard",
-        }).execute()
-    )
+    try:
+        await asyncio.to_thread(
+            lambda: get_svc().table("notifications").insert({
+                "org_id": org_id,
+                "lead_id": lead_id,
+                "type": ntype,
+                "channel": "dashboard",
+            }).execute()
+        )
+    except Exception:
+        logger.warning("dashboard_notify failed | org=%s type=%s", org_id, ntype)
 
 
 async def notify_status_change(
