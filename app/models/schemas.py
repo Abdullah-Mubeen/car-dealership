@@ -42,6 +42,8 @@ class QueryResponse(BaseModel):
     answer: str
     sources: List[Source]
     retrieved_chunks: int
+    appointment_type: Optional[str] = None
+    appointment_notes: Optional[str] = None
 
 
 class ChatMessage(BaseModel):

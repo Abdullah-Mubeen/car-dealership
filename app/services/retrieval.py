@@ -32,7 +32,9 @@ _DEFAULT_SYSTEM_PROMPT = (
     "a test drive, visiting the showroom, or speaking with an advisor."
 )
 
-_TOOLS = [
+# _TOOLS_GATHER — first call only: model must understand intent and fetch info before acting
+# _TOOLS — subsequent calls: model can also signal booking intent via create_appointment
+_TOOLS_GATHER = [
     {
         "type": "function",
         "function": {
@@ -69,6 +71,35 @@ _TOOLS = [
                 "Always call this before answering service-related questions — never guess from memory."
             ),
             "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+]
+
+_TOOLS = _TOOLS_GATHER + [
+    {
+        "type": "function",
+        "function": {
+            "name": "create_appointment",
+            "description": (
+                "Signal that the customer wants to book or schedule a service. "
+                "Call this when the customer clearly expresses booking intent — in any language. "
+                "Use the exact service type string from the get_services list. "
+                "Call get_services first if you haven't already."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "type": {
+                        "type": "string",
+                        "description": "Exact service type from get_services (e.g. 'maintenance', 'oil_change', 'test_drive')",
+                    },
+                    "notes": {
+                        "type": "string",
+                        "description": "Brief summary of what the customer said",
+                    },
+                },
+                "required": ["type"],
+            },
         },
     },
 ]
@@ -201,15 +232,20 @@ async def retrieve_and_answer(
 
     all_chunks: dict[str, dict] = {}
     answer = _NOT_FOUND
+    detected_type: str | None = None
+    detected_notes: str = ""
     tool_calls_made = 0
     max_calls = settings.retrieval_max_tool_calls
 
     for i in range(max_calls + 1):
+        # First call: model must gather info (search or get_services) before it can act.
+        # Subsequent calls: model may also call create_appointment once it understands intent.
+        tools_this_call = _TOOLS_GATHER if i == 0 else _TOOLS
         response = await client.chat.completions.create(
             model=model,
             messages=messages,
-            tools=_TOOLS,
-            tool_choice="required" if i == 0 else "auto",  # force KB search on first call
+            tools=tools_this_call,
+            tool_choice="required" if i == 0 else "auto",
             temperature=0.2,
             max_tokens=max_reply_tokens,
         )
@@ -224,16 +260,12 @@ async def retrieve_and_answer(
             for tc in msg.tool_calls:
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": "Search limit reached."})
             final = await client.chat.completions.create(
-                model=model,
-                messages=messages,
-                temperature=0,
-                max_tokens=1500,
+                model=model, messages=messages, temperature=0, max_tokens=1500,
             )
             answer = final.choices[0].message.content or _NOT_FOUND
             break
 
-        # Split tool calls by type so searches run in parallel while get_services is instant
-        search_calls: list[tuple[str, str]] = []  # (tc_id, query)
+        search_calls: list[tuple[str, str]] = []
         tc_results: dict[str, str] = {}
 
         for tc in msg.tool_calls:
@@ -242,19 +274,28 @@ async def retrieve_and_answer(
                 for s in (services or []):
                     if not s.get("enabled", True):
                         continue
+                    entry = {"service": s.get("label", s.get("type")), "type": s.get("type")}
                     if s.get("auto_schedule") and s.get("booking_url"):
-                        formatted.append({
-                            "service": s.get("label", s.get("type")),
-                            "action": "share_booking_link",
-                            "booking_url": s["booking_url"],
-                        })
+                        entry["action"] = "share_booking_link"
+                        entry["booking_url"] = s["booking_url"]
                     else:
-                        formatted.append({
-                            "service": s.get("label", s.get("type")),
-                            "action": "collect_details",
-                            "instruction": "Ask the customer for their preferred date/time and any relevant details (e.g. vehicle registration, mileage). Confirm the team will contact them to finalise.",
-                        })
+                        entry["action"] = "collect_details"
+                        entry["instruction"] = (
+                            "Ask the customer for their preferred date/time and any relevant details "
+                            "(e.g. vehicle registration, mileage). Confirm the team will contact them to finalise."
+                        )
+                    formatted.append(entry)
                 tc_results[tc.id] = json.dumps(formatted)
+
+            elif tc.function.name == "create_appointment":
+                try:
+                    args = json.loads(tc.function.arguments)
+                    detected_type = args.get("type")
+                    detected_notes = args.get("notes", "")
+                except (json.JSONDecodeError, KeyError):
+                    pass
+                tc_results[tc.id] = json.dumps({"status": "noted"})
+
             else:
                 try:
                     args = json.loads(tc.function.arguments)
@@ -292,8 +333,14 @@ async def retrieve_and_answer(
         Source(url=c["url"], title=c["title"], section=c["section_path"], score=round(c["score"], 4))
         for c in selected
     ]
-    logger.info("Answered with %d total chunks | org_id=%s", len(all_chunks), org_id)
-    return QueryResponse(answer=answer, sources=sources, retrieved_chunks=len(all_chunks))
+    logger.info("Answered with %d total chunks | org_id=%s | intent=%s", len(all_chunks), org_id, detected_type)
+    return QueryResponse(
+        answer=answer,
+        sources=sources,
+        retrieved_chunks=len(all_chunks),
+        appointment_type=detected_type,
+        appointment_notes=detected_notes or question[:300],
+    )
 
 
 def _mmr(candidates: List[dict], k: int, lam: float = 0.65) -> List[dict]:

@@ -9,33 +9,15 @@ logger = logging.getLogger(__name__)
 
 _DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
-_INTENT_MAP = {
-    "apk": "apk", "mot": "apk", "keuring": "apk",
-    "onderhoud": "maintenance", "maintenance": "maintenance", "service": "maintenance",
-    "schade": "damage_repair", "damage": "damage_repair", "reparatie": "damage_repair", "repair": "damage_repair",
-    "inruil": "trade_in", "trade": "trade_in", "trade-in": "trade_in",
-    "proefrit": "test_drive", "test drive": "test_drive", "testrit": "test_drive",
-}
 
-
-def detect_intent(text: str) -> str | None:
-    t = text.lower()
-    for keyword, appt_type in _INTENT_MAP.items():
-        if keyword in t:
-            return appt_type
-    return None
-
-
-async def maybe_create_appointment(org: dict, lead_id: str | None, question: str) -> None:
-    """Auto-create a pending appointment when a service intent is detected."""
-    appt_type = detect_intent(question)
-    if not appt_type:
-        return
-
+async def maybe_create_appointment(
+    org: dict, lead_id: str | None, appt_type: str, notes: str = ""
+) -> None:
+    """Create a pending appointment. Intent is detected by the LLM, not keywords."""
     services = org.get("services") or []
     service = next((s for s in services if s.get("type") == appt_type and s.get("enabled", True)), None)
     if service and service.get("auto_schedule"):
-        return  # Google Calendar handles it
+        return  # external calendar (Google/Calendly) handles booking
 
     svc = get_svc()
     if lead_id:
@@ -49,21 +31,21 @@ async def maybe_create_appointment(org: dict, lead_id: str | None, question: str
             .execute()
         )
         if existing.data:
-            return
+            return  # already has an open appointment of this type
 
     row: dict = {
         "org_id": org["id"],
         "type": appt_type,
         "scheduled_at": "2099-01-01T00:00:00+00:00",
         "status": "pending",
-        "notes": f"Via chat: {question[:300]}",
+        "notes": notes[:500] if notes else "",
     }
     if lead_id:
         row["lead_id"] = lead_id
 
     await asyncio.to_thread(lambda: svc.table("appointments").insert(row).execute())
     await dashboard_notify(org["id"], lead_id, "appointment_created")
-    logger.info("Auto-created pending appointment | org=%s type=%s lead=%s", org["id"], appt_type, lead_id)
+    logger.info("Appointment created | org=%s type=%s lead=%s", org["id"], appt_type, lead_id)
 
 _STATUS_MESSAGES = {
     "confirmed": "Your appointment is confirmed. We look forward to seeing you! 🚗",
