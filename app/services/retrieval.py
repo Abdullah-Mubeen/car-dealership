@@ -5,7 +5,7 @@ import math
 from typing import List, Optional
 
 from app.config import get_settings
-from app.models.schemas import QueryResponse, Source
+from app.models.schemas import AppointmentIntent, QueryResponse, Source
 from app.utils.embeddings import embed_texts, get_openai
 from app.utils.pinecone_client import get_index
 
@@ -81,10 +81,14 @@ _TOOLS = _TOOLS_GATHER + [
         "function": {
             "name": "create_appointment",
             "description": (
-                "Signal that the customer wants to book or schedule a service. "
-                "Call this when the customer clearly expresses booking intent — in any language. "
-                "Use the exact service type string from the get_services list. "
-                "Call get_services first if you haven't already."
+                "Signal that the customer explicitly wants to book or schedule a specific service. "
+                "Call this the moment the customer expresses booking intent — you may call it in the "
+                "same response as get_services (parallel call). "
+                "Only call this when the customer directly requests booking — e.g. 'I need maintenance', "
+                "'book me a test drive', 'I want an oil change'. "
+                "Do NOT call this when the customer is just asking about services, prices, or availability. "
+                "Use the exact service type string from the get_services list, or your best match if "
+                "get_services hasn't returned yet."
             ),
             "parameters": {
                 "type": "object",
@@ -134,7 +138,6 @@ def _cosine(a: List[float], b: List[float]) -> float:
 async def _rewrite_question(question: str, history: List[dict]) -> str:
     """Rewrite a follow-up question into a standalone query using conversation history."""
     client = get_openai()
-    settings = get_settings()
 
     history_text = "\n".join(
         f"{m['role'].capitalize()}: {m['content']}" for m in history[-6:]
@@ -232,15 +235,14 @@ async def retrieve_and_answer(
 
     all_chunks: dict[str, dict] = {}
     answer = _NOT_FOUND
-    detected_type: str | None = None
-    detected_notes: str = ""
+    detected_intents: list[AppointmentIntent] = []
     tool_calls_made = 0
     max_calls = settings.retrieval_max_tool_calls
 
     for i in range(max_calls + 1):
-        # First call: model must gather info (search or get_services) before it can act.
-        # Subsequent calls: model may also call create_appointment once it understands intent.
-        tools_this_call = _TOOLS_GATHER if i == 0 else _TOOLS
+        # All tools available from first call so model can call get_services and
+        # create_appointment in parallel when booking intent is clear on the first turn.
+        tools_this_call = _TOOLS
         response = await client.chat.completions.create(
             model=model,
             messages=messages,
@@ -279,10 +281,13 @@ async def retrieve_and_answer(
                         entry["action"] = "share_booking_link"
                         entry["booking_url"] = s["booking_url"]
                     else:
-                        entry["action"] = "collect_details"
+                        entry["action"] = "collect_details_and_register"
                         entry["instruction"] = (
-                            "Ask the customer for their preferred date/time and any relevant details "
-                            "(e.g. vehicle registration, mileage). Confirm the team will contact them to finalise."
+                            "1. Call create_appointment with this service type RIGHT NOW to register the customer's intent. "
+                            "2. Then reply asking for their preferred date/time and any relevant details "
+                            "(e.g. vehicle registration, mileage). "
+                            "3. Confirm the team will contact them to finalise. "
+                            "Do NOT skip step 1 — always call create_appointment before replying."
                         )
                     formatted.append(entry)
                 tc_results[tc.id] = json.dumps(formatted)
@@ -290,8 +295,12 @@ async def retrieve_and_answer(
             elif tc.function.name == "create_appointment":
                 try:
                     args = json.loads(tc.function.arguments)
-                    detected_type = args.get("type")
-                    detected_notes = args.get("notes", "")
+                    appt_type = args.get("type")
+                    if appt_type:
+                        detected_intents.append(AppointmentIntent(
+                            type=appt_type,
+                            notes=args.get("notes", ""),
+                        ))
                 except (json.JSONDecodeError, KeyError):
                     pass
                 tc_results[tc.id] = json.dumps({"status": "noted"})
@@ -333,13 +342,18 @@ async def retrieve_and_answer(
         Source(url=c["url"], title=c["title"], section=c["section_path"], score=round(c["score"], 4))
         for c in selected
     ]
-    logger.info("Answered with %d total chunks | org_id=%s | intent=%s", len(all_chunks), org_id, detected_type)
+    logger.info(
+        "Answered with %d total chunks | org_id=%s | intents=%s",
+        len(all_chunks), org_id, [i.type for i in detected_intents],
+    )
+    first = detected_intents[0] if detected_intents else None
     return QueryResponse(
         answer=answer,
         sources=sources,
         retrieved_chunks=len(all_chunks),
-        appointment_type=detected_type,
-        appointment_notes=detected_notes or question[:300],
+        appointment_intents=detected_intents,
+        appointment_type=first.type if first else None,
+        appointment_notes=(first.notes if first else None) or question[:300],
     )
 
 

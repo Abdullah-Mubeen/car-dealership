@@ -38,10 +38,17 @@ class Source(BaseModel):
     score: float
 
 
+class AppointmentIntent(BaseModel):
+    type: str
+    notes: str = ""
+
+
 class QueryResponse(BaseModel):
     answer: str
     sources: List[Source]
     retrieved_chunks: int
+    appointment_intents: List[AppointmentIntent] = []
+    # kept for backwards-compat with any external callers
     appointment_type: Optional[str] = None
     appointment_notes: Optional[str] = None
 

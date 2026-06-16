@@ -245,8 +245,8 @@ async def _generate_and_reply(
         await wasender.send_text(api_key, to, result.answer)
         logger.info("AI replied | org=%s conv=%s chunks=%d", org["id"], conv_id, result.retrieved_chunks)
 
-        if result.appointment_type:
-            await maybe_create_appointment(org, lead_id, result.appointment_type, result.appointment_notes or question)
+        for intent in result.appointment_intents:
+            await maybe_create_appointment(org, lead_id, intent.type, intent.notes or question)
 
     except Exception:
         logger.exception("AI reply failed | org=%s conv=%s", org.get("id"), conv_id)
