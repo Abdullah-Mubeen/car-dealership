@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.middleware.auth import CurrentUser, get_current_user
 from app.models.schemas import ChatMessage, ChatRequest, ChatResponse, SessionSummary
+from app.services.appointments import maybe_create_appointment
 from app.services.retrieval import retrieve_and_answer
 from app.utils.supabase_client import get_svc
 
@@ -42,7 +43,7 @@ async def _fetch_ai_settings(org_id: str) -> dict:
     svc = get_svc()
     result = await asyncio.to_thread(
         lambda: svc.table("organizations")
-        .select("settings")
+        .select("settings, services")
         .eq("id", org_id)
         .maybe_single()
         .execute()
@@ -50,7 +51,11 @@ async def _fetch_ai_settings(org_id: str) -> dict:
     if not result.data:
         raise HTTPException(status_code=403, detail="Organization not found. Re-register via /auth/register.")
     s = result.data.get("settings") or {}
-    return {"system_prompt": s.get("system_prompt") or None, "language": s.get("language") or None}
+    return {
+        "system_prompt": s.get("system_prompt") or None,
+        "language": s.get("language") or None,
+        "services": result.data.get("services") or None,
+    }
 
 
 async def _insert_session(
@@ -138,6 +143,7 @@ async def chat(
         org_id=user.org_id,
         system_prompt=ai_settings["system_prompt"],
         language=ai_settings["language"],
+        services=ai_settings["services"],
         history=history,
     )
 
@@ -146,6 +152,9 @@ async def chat(
         {"role": "user", "content": req.message},
         {"role": "assistant", "content": result.answer},
     ]
+
+    org = {"id": user.org_id, "services": ai_settings["services"]}
+    await maybe_create_appointment(org, None, req.message)
 
     if is_new:
         await _insert_session(session_id, user.org_id, user.user_id, updated_history)

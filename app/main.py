@@ -7,9 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.middleware.auth import get_current_user
-from app.routes import auth, autoflex, chat, org, pdf, query, scraper, system, webhook, whatsapp
+from app.routes import appointments, auth, autoflex, chat, org, pdf, query, rdw, scraper, system, webhook, whatsapp
 from app.routes.autoflex import cron_router as autoflex_cron_router, scheduled_sync_all
 from app.services import wasender
+from app.services.appointments import send_appointment_reminders
 from app.utils.pinecone_client import ensure_index
 
 settings = get_settings()
@@ -31,8 +32,9 @@ async def lifespan(app: FastAPI):
 
     scheduler = AsyncIOScheduler()
     scheduler.add_job(scheduled_sync_all, "interval", hours=4)
+    scheduler.add_job(send_appointment_reminders, "interval", hours=1)
     scheduler.start()
-    logger.info("Autoflex auto-sync scheduled every 4 hours")
+    logger.info("Schedulers started: autoflex sync (4h), appointment reminders (1h)")
 
     yield
 
@@ -78,7 +80,7 @@ app.include_router(scraper.router,  prefix="/ragbridge", tags=["Ingestion"],    
 app.include_router(pdf.router,      prefix="/ragbridge", tags=["Ingestion"],      dependencies=_auth)
 app.include_router(query.router,    prefix="/ragbridge", tags=["Search"],         dependencies=_auth)
 app.include_router(chat.router,     prefix="/ragbridge", tags=["Conversations"],  dependencies=_auth)
-app.include_router(whatsapp.router, prefix="/ragbridge",                          dependencies=_auth)
-app.include_router(autoflex.router, prefix="/ragbridge",                          dependencies=_auth)
-
-
+app.include_router(whatsapp.router,     prefix="/ragbridge",                              dependencies=_auth)
+app.include_router(autoflex.router,     prefix="/ragbridge",                              dependencies=_auth)
+app.include_router(appointments.router, prefix="/ragbridge", tags=["Appointments"],       dependencies=_auth)
+app.include_router(rdw.router,          prefix="/ragbridge", tags=["RDW"],                dependencies=_auth)

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -9,6 +10,14 @@ from app.utils.supabase_client import get_svc
 
 router = APIRouter(tags=["Organization"])
 logger = logging.getLogger(__name__)
+
+
+class OrgService(BaseModel):
+    type: str                        # test_drive | apk | maintenance | damage_repair | trade_in | inquiry
+    label: str                       # display name shown to customer
+    auto_schedule: bool = False      # True → send booking_url; False → collect details, team calls back
+    booking_url: Optional[str] = None
+    enabled: bool = True
 
 
 _DEFAULT_OPEN  = "09:00"
@@ -119,4 +128,35 @@ async def update_business_hours(
         .execute()
     )
     logger.info("Business hours updated | org=%s", user.org_id)
+    return body
+
+
+@router.get("/org/services", response_model=list[OrgService])
+async def get_services(user: CurrentUser = Depends(get_current_user)) -> list[OrgService]:
+    svc = get_svc()
+    result = await asyncio.to_thread(
+        lambda: svc.table("organizations")
+        .select("services")
+        .eq("id", user.org_id)
+        .maybe_single()
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(404, "Organization not found.")
+    return [OrgService(**s) for s in (result.data.get("services") or [])]
+
+
+@router.put("/org/services", response_model=list[OrgService])
+async def update_services(
+    body: list[OrgService],
+    user: CurrentUser = require_role("admin"),
+) -> list[OrgService]:
+    svc = get_svc()
+    await asyncio.to_thread(
+        lambda: svc.table("organizations")
+        .update({"services": [s.model_dump() for s in body]})
+        .eq("id", user.org_id)
+        .execute()
+    )
+    logger.info("Services updated | org=%s | count=%d", user.org_id, len(body))
     return body

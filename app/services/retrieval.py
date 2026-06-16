@@ -39,11 +39,12 @@ _TOOLS = [
             "name": "search_website",
             "description": (
                 "Search the dealership knowledge base — vehicle stock, prices, specs, colors, variants, "
-                "availability, financing, and website content. "
+                "availability, and website content. "
+                "Use for: vehicle information, prices, inventory, and specs. "
+                "Do NOT use for: service bookings, appointments, oil changes, test drives, maintenance, "
+                "trade-ins, or any question about what services are offered — use get_services for those. "
                 "Write descriptive queries, not single generic words. "
-                "For general questions use phrases like 'available cars for sale' or 'all vehicles in stock'. "
-                "For specific vehicles use the EXACT model name from the user's question — "
-                "'Corolla X' and 'Corolla Cross' are different, never substitute."
+                "For specific vehicles use the EXACT model name the user mentioned."
             ),
             "parameters": {
                 "type": "object",
@@ -56,7 +57,20 @@ _TOOLS = [
                 "required": ["query"],
             },
         },
-    }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_services",
+            "description": (
+                "Return the complete list of services this dealership offers, including booking links and instructions. "
+                "Use for ANY of these: oil change, test drive, maintenance, APK/MOT inspection, trade-in, "
+                "financing, damage repair, parts, or any question about services, bookings, or appointments. "
+                "Always call this before answering service-related questions — never guess from memory."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
 ]
 
 _REWRITE_SYSTEM = (
@@ -158,6 +172,7 @@ async def retrieve_and_answer(
     language: str | None = None,
     customer_name: str | None = None,
     max_reply_tokens: int = 1500,
+    services: Optional[List[dict]] = None,
 ) -> QueryResponse:
     settings = get_settings()
     k_return = top_k if top_k and top_k > 0 else settings.top_k_return
@@ -217,40 +232,43 @@ async def retrieve_and_answer(
             answer = final.choices[0].message.content or _NOT_FOUND
             break
 
-        tool_call_args = []
+        # Split tool calls by type so searches run in parallel while get_services is instant
+        search_calls: list[tuple[str, str]] = []  # (tc_id, query)
+        tc_results: dict[str, str] = {}
+
         for tc in msg.tool_calls:
-            try:
-                args = json.loads(tc.function.arguments)
-                tool_call_args.append((tc.id, args.get("query", "")))
-            except (json.JSONDecodeError, KeyError):
-                tool_call_args.append((tc.id, ""))
+            if tc.function.name == "get_services":
+                enabled = [s for s in (services or []) if s.get("enabled", True)]
+                tc_results[tc.id] = json.dumps(enabled)
+            else:
+                try:
+                    args = json.loads(tc.function.arguments)
+                    search_calls.append((tc.id, args.get("query", "")))
+                except (json.JSONDecodeError, KeyError):
+                    search_calls.append((tc.id, ""))
 
-        search_results = await asyncio.gather(
-            *(_search_chunks(q, org_id, settings) for _, q in tool_call_args)
-        )
-        tool_calls_made += len(tool_call_args)
+        if search_calls:
+            search_results = await asyncio.gather(
+                *(_search_chunks(q, org_id, settings) for _, q in search_calls)
+            )
+            for (tc_id, _), chunks in zip(search_calls, search_results):
+                for c in chunks:
+                    url = c["url"]
+                    if url not in all_chunks or c["score"] > all_chunks[url]["score"]:
+                        all_chunks[url] = c
+                tc_results[tc_id] = (
+                    json.dumps([{"url": c["url"], "section": c["section_path"], "content": c["text"]} for c in chunks])
+                    if chunks else json.dumps({"message": "No relevant content found for this query."})
+                )
 
+        tool_calls_made += len(msg.tool_calls)
         messages.append({
             "role": "assistant",
             "content": None,
             "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
         })
-
-        for (tc_id, _), chunks in zip(tool_call_args, search_results):
-            for c in chunks:
-                url = c["url"]
-                if url not in all_chunks or c["score"] > all_chunks[url]["score"]:
-                    all_chunks[url] = c
-
-            tool_content = (
-                json.dumps([
-                    {"url": c["url"], "section": c["section_path"], "content": c["text"]}
-                    for c in chunks
-                ])
-                if chunks
-                else json.dumps({"message": "No relevant content found for this query."})
-            )
-            messages.append({"role": "tool", "tool_call_id": tc_id, "content": tool_content})
+        for tc in msg.tool_calls:
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": tc_results[tc.id]})
 
     candidates = sorted(all_chunks.values(), key=lambda x: x["score"], reverse=True)
     selected = _mmr(candidates, k=k_return, lam=0.65)

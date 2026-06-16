@@ -14,6 +14,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 
 from app.services import wasender
+from app.services.appointments import maybe_create_appointment
 from app.services.retrieval import retrieve_and_answer
 from app.utils.supabase_client import get_svc, vault_read, vault_write
 
@@ -25,7 +26,7 @@ async def _find_org(session_id: int) -> dict | None:
     svc = get_svc()
     res = await asyncio.to_thread(
         lambda: svc.table("organizations")
-        .select("id, name, settings, wasender_session_id, wasender_api_key_id, wasender_webhook_secret_id")
+        .select("id, name, settings, services, wasender_session_id, wasender_api_key_id, wasender_webhook_secret_id")
         .eq("wasender_session_id", session_id)
         .maybe_single()
         .execute()
@@ -186,11 +187,12 @@ async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> N
         logger.info("Conv %s in human mode — AI skipped", conv_id)
         return
 
-    background.add_task(_generate_and_reply, org, conv_id, current_msg_id, text, phone, push_name)
+    background.add_task(_generate_and_reply, org, conv_id, current_msg_id, text, phone, lead_id, push_name)
 
 
 async def _generate_and_reply(
     org: dict, conv_id: str, current_msg_id: str, question: str, to: str,
+    lead_id: str | None = None,
     customer_name: str | None = None,
 ) -> None:
     """Runs after the 200 ack: load history, answer via RAG, persist + send."""
@@ -218,21 +220,20 @@ async def _generate_and_reply(
             system_prompt=s.get("system_prompt") or None,
             language=s.get("language") or None,
             customer_name=customer_name,
-            max_reply_tokens=600,   # WhatsApp messages should be short
+            max_reply_tokens=600,
             history=history,
+            services=org.get("services") or None,
         )
 
         await asyncio.to_thread(
             lambda: svc.table("messages")
-            .insert(
-                {
-                    "conversation_id": conv_id,
-                    "org_id": org["id"],
-                    "role": "assistant",
-                    "content": result.answer,
-                    "sources_used": [s.model_dump() for s in result.sources],
-                }
-            )
+            .insert({
+                "conversation_id": conv_id,
+                "org_id": org["id"],
+                "role": "assistant",
+                "content": result.answer,
+                "sources_used": [s.model_dump() for s in result.sources],
+            })
             .execute()
         )
 
@@ -242,8 +243,11 @@ async def _generate_and_reply(
             logger.error("No WaSender API key for org %s — reply not sent", org["id"])
             return
         await wasender.send_text(api_key, to, result.answer)
-        logger.info(
-            "AI replied | org=%s conv=%s chunks=%d", org["id"], conv_id, result.retrieved_chunks
-        )
+        logger.info("AI replied | org=%s conv=%s chunks=%d", org["id"], conv_id, result.retrieved_chunks)
+
+        await maybe_create_appointment(org, lead_id, question)
+
     except Exception:
         logger.exception("AI reply failed | org=%s conv=%s", org.get("id"), conv_id)
+
+
