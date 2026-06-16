@@ -402,6 +402,8 @@ async def agent_reply(
         raise HTTPException(409, "Conversation has no WhatsApp thread ID — cannot send reply.")
     try:
         await wasender.send_text(api_key, to, body.content)
+    except httpx.ConnectError as exc:
+        raise HTTPException(503, "Cannot reach WhatsApp gateway — check server network or try again.") from exc
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code != 401:
             raise HTTPException(
@@ -426,10 +428,8 @@ async def agent_reply(
             )
             await wasender.send_text(fresh_key, to, body.content)
             logger.info("API key refreshed and message resent | org=%s", user.org_id)
-        except httpx.HTTPStatusError as retry_exc:
-            raise HTTPException(
-                502,
-                f"WhatsApp delivery failed after key refresh: {retry_exc.response.text[:200]}",
-            ) from retry_exc
+        except (httpx.ConnectError, httpx.HTTPStatusError) as retry_exc:
+            detail = retry_exc.response.text[:200] if isinstance(retry_exc, httpx.HTTPStatusError) else str(retry_exc)
+            raise HTTPException(502, f"WhatsApp delivery failed after key refresh: {detail}") from retry_exc
     logger.info("Agent reply sent | conv=%s | org=%s", conversation_id, user.org_id)
     return {"conversation_id": conversation_id, "sent": True}
