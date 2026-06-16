@@ -398,6 +398,14 @@ async def agent_reply(
     )
 
     to = (conv.data["wa_thread_id"] or "").split("@")[0]
-    await wasender.send_text(api_key, to, body.content)
+    if not to:
+        raise HTTPException(409, "Conversation has no WhatsApp thread ID — cannot send reply.")
+    try:
+        await wasender.send_text(api_key, to, body.content)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            502,
+            f"WhatsApp delivery failed ({exc.response.status_code}): {exc.response.text[:300]}",
+        ) from exc
     logger.info("Agent reply sent | conv=%s | org=%s", conversation_id, user.org_id)
     return {"conversation_id": conversation_id, "sent": True}
