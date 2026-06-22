@@ -111,9 +111,26 @@ async def get_qr(session_id: int) -> str:
 
 # --- Messaging (session API key) ---
 
+def _session_headers(api_key: str) -> dict:
+    return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+
+
 async def send_text(api_key: str, to: str, text: str) -> dict:
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    return await _request("POST", "/send-message", headers=headers, json={"to": to, "text": text})
+    return await _request("POST", "/send-message", headers=_session_headers(api_key), json={"to": to, "text": text})
+
+
+async def send_image(api_key: str, to: str, image_url: str, caption: str = "") -> dict:
+    body: dict = {"to": to, "imageUrl": image_url}
+    if caption:
+        body["text"] = caption
+    return await _request("POST", "/send-image-message", headers=_session_headers(api_key), json=body)
+
+
+async def send_video(api_key: str, to: str, video_url: str, caption: str = "") -> dict:
+    body: dict = {"to": to, "videoUrl": video_url}
+    if caption:
+        body["text"] = caption
+    return await _request("POST", "/send-video-message", headers=_session_headers(api_key), json=body)
 
 
 # --- Startup reconnect (best-effort self-heal) ---

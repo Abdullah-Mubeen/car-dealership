@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -12,12 +12,27 @@ router = APIRouter(tags=["Organization"])
 logger = logging.getLogger(__name__)
 
 
+class FAQ(BaseModel):
+    question: str
+    answer: str
+
+
+class ServiceField(BaseModel):
+    name: str                                    # slug used internally, e.g. "damage_photos"
+    label: str                                   # what the AI asks the customer
+    type: Literal["text", "media"] = "text"      # text → typed answer; media → photo or video
+    required: bool = True                        # if False, AI collects it but won't block appointment creation
+
+
 class OrgService(BaseModel):
-    type: str                        # test_drive | apk | maintenance | damage_repair | trade_in | inquiry
-    label: str                       # display name shown to customer
-    auto_schedule: bool = False      # True → send booking_url; False → collect details, team calls back
+    type: str                         # garage-defined slug, e.g. "body_repair", "test_drive"
+    label: str                        # display name shown to customer
+    auto_schedule: bool = False       # True → send booking_url; False → AI collects, team calls back
     booking_url: Optional[str] = None
     enabled: bool = True
+    estimated_duration: Optional[str] = None   # e.g. "24 hours", "3-5 business days" — AI tells this to customer
+    required_fields: list[ServiceField] = []   # ordered checklist; mix of text and media fields
+    faq: list[FAQ] = []                        # per-service Q&A injected into AI context
 
 
 _DEFAULT_OPEN  = "09:00"

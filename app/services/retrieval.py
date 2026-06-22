@@ -11,7 +11,7 @@ from app.utils.pinecone_client import get_index
 
 logger = logging.getLogger(__name__)
 
-_NOT_FOUND = (
+NOT_FOUND_RESPONSE = (
     "I don't have that detail on hand right now. "
     "For the most accurate information, I'd recommend reaching out to us directly — "
     "we'd be happy to help!"
@@ -231,10 +231,11 @@ async def retrieve_and_answer(
     messages.append({"role": "user", "content": search_question})
 
     all_chunks: dict[str, dict] = {}
-    answer = _NOT_FOUND
+    answer = NOT_FOUND_RESPONSE
     detected_intents: list[AppointmentIntent] = []
     tool_calls_made = 0
     max_calls = settings.retrieval_max_tool_calls
+    services_fetched = False  # gate: create_appointment blocked until get_services is called
 
     for i in range(max_calls + 1):
         # i=0: gather only — model must call get_services to see the org's actual type strings
@@ -252,7 +253,7 @@ async def retrieve_and_answer(
         msg = response.choices[0].message
 
         if not msg.tool_calls:
-            answer = msg.content or _NOT_FOUND
+            answer = msg.content or NOT_FOUND_RESPONSE
             break
 
         if tool_calls_made >= max_calls:
@@ -262,31 +263,59 @@ async def retrieve_and_answer(
             final = await client.chat.completions.create(
                 model=model, messages=messages, temperature=0, max_tokens=1500,
             )
-            answer = final.choices[0].message.content or _NOT_FOUND
+            answer = final.choices[0].message.content or NOT_FOUND_RESPONSE
             break
 
         search_calls: list[tuple[str, str]] = []
         tc_results: dict[str, str] = {}
 
         for tc in msg.tool_calls:
-            if tc.function.name == "get_services":
+            if tc.function.name == "create_appointment" and not services_fetched:
+                tc_results[tc.id] = json.dumps({
+                    "error": "You must call get_services first to read the required fields for this service before creating an appointment."
+                })
+
+            elif tc.function.name == "get_services":
+                services_fetched = True
                 formatted = []
                 for s in (services or []):
                     if not s.get("enabled", True):
                         continue
-                    entry = {"service": s.get("label", s.get("type")), "type": s.get("type")}
+                    entry: dict = {"service": s.get("label", s.get("type")), "type": s.get("type")}
+                    if s.get("estimated_duration"):
+                        entry["estimated_duration"] = s["estimated_duration"]
                     if s.get("auto_schedule") and s.get("booking_url"):
                         entry["action"] = "share_booking_link"
                         entry["booking_url"] = s["booking_url"]
                     else:
                         entry["action"] = "collect_details_and_register"
-                        entry["instruction"] = (
-                            "1. Call create_appointment with this service type RIGHT NOW to register the customer's intent. "
-                            "2. Then reply asking for their preferred date/time and any relevant details "
-                            "(e.g. vehicle registration, mileage). "
-                            "3. Confirm the team will contact them to finalise. "
-                            "Do NOT skip step 1 — always call create_appointment before replying."
-                        )
+                        fields = s.get("required_fields") or []
+                        faq = s.get("faq") or []
+                        if fields:
+                            required = [f for f in fields if f.get("required", True)]
+                            optional = [f for f in fields if not f.get("required", True)]
+                            entry["fields"] = fields
+                            entry["instruction"] = (
+                                "Collect the fields below one at a time, in order. "
+                                "Check conversation history first — skip fields already provided. "
+                                "For fields with type='text': ask the customer to type the answer. "
+                                "For fields with type='media': ask the customer to send a photo or video. "
+                                "If the customer asks a question mid-flow, answer it using the FAQ or search_website, "
+                                "then return to the next missing field. "
+                                f"REQUIRED fields (must all be collected before calling create_appointment): "
+                                f"{[f['label'] for f in required]}. "
+                                + (f"OPTIONAL fields (collect if possible but do not block): {[f['label'] for f in optional]}. " if optional else "")
+                                + "Once all REQUIRED fields are collected, call create_appointment with notes summarising everything."
+                            )
+                        else:
+                            entry["instruction"] = (
+                                "1. Call create_appointment with this service type RIGHT NOW to register intent. "
+                                "2. Ask for preferred date/time and any relevant details. "
+                                "3. Confirm the team will contact them to finalise. "
+                                "Do NOT skip step 1."
+                            )
+                        if faq:
+                            entry["faq"] = faq
                     formatted.append(entry)
                 tc_results[tc.id] = json.dumps(formatted)
 

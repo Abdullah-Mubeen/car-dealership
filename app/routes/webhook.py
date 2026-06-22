@@ -117,6 +117,25 @@ async def _handle_messages_upsert(org: dict, payload: dict, background: Backgrou
         await _process_message(org, m, background)
 
 
+_MEDIA_TYPE_MAP = {
+    "imageMessage":    "image",
+    "videoMessage":    "video",
+    "documentMessage": "document",
+    "audioMessage":    "audio",
+}
+
+
+def _extract_media(m: dict) -> tuple[str | None, str | None]:
+    """Return (media_type, media_url) for media messages, or (None, None) for text."""
+    msg_type = m.get("messageType", "")
+    kind = _MEDIA_TYPE_MAP.get(msg_type)
+    if not kind:
+        return None, None
+    inner = (m.get("message") or {}).get(msg_type) or {}
+    url = m.get("mediaUrl") or inner.get("url")
+    return kind, url or None
+
+
 async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> None:
     key = m.get("key") or {}
     if key.get("fromMe"):
@@ -126,9 +145,14 @@ async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> N
     if not remote_jid or remote_jid.endswith("@g.us") or remote_jid == "status@broadcast":
         return  # groups / status broadcasts are out of scope
 
-    text = m.get("messageBody") or (m.get("message") or {}).get("conversation")
-    if not text or not text.strip():
-        return  # ignore media / empty for now
+    media_type, media_url = _extract_media(m)
+    text = m.get("messageBody") or (m.get("message") or {}).get("conversation") or ""
+
+    # For media: use caption as text; fall back to a placeholder the AI can read
+    if media_type and not text:
+        text = f"[{media_type}]"
+    if not text.strip():
+        return  # truly empty — nothing to process
 
     wa_message_id = key.get("id")
     phone = (
@@ -162,19 +186,19 @@ async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> N
     mode = conv.data[0]["mode"]
 
     # 3. Persist the inbound message — idempotent dedup on (org_id, wa_message_id).
+    msg_row: dict = {
+        "conversation_id": conv_id,
+        "org_id": org_id,
+        "role": "user",
+        "content": text,
+        "wa_message_id": wa_message_id,
+    }
+    if media_url:
+        msg_row["media_url"]  = media_url
+        msg_row["media_type"] = media_type
     inserted = await asyncio.to_thread(
         lambda: svc.table("messages")
-        .upsert(
-            {
-                "conversation_id": conv_id,
-                "org_id": org_id,
-                "role": "user",
-                "content": text,
-                "wa_message_id": wa_message_id,
-            },
-            on_conflict="org_id,wa_message_id",
-            ignore_duplicates=True,
-        )
+        .upsert(msg_row, on_conflict="org_id,wa_message_id", ignore_duplicates=True)
         .execute()
     )
     if not inserted.data:
@@ -187,33 +211,40 @@ async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> N
         logger.info("Conv %s in human mode — AI skipped", conv_id)
         return
 
-    background.add_task(_generate_and_reply, org, conv_id, current_msg_id, text, phone, lead_id, push_name)
+    background.add_task(_generate_and_reply, org, conv_id, current_msg_id, text, phone, lead_id, push_name, media_type)
 
 
 async def _generate_and_reply(
     org: dict, conv_id: str, current_msg_id: str, question: str, to: str,
     lead_id: str | None = None,
     customer_name: str | None = None,
+    inbound_media_type: str | None = None,
 ) -> None:
     """Runs after the 200 ack: load history, answer via RAG, persist + send."""
     try:
         svc = get_svc()
         rows = await asyncio.to_thread(
             lambda: svc.table("messages")
-            .select("role, content")
+            .select("role, content, media_type")
             .eq("conversation_id", conv_id)
             .neq("id", current_msg_id)
             .order("created_at", desc=True)
             .limit(10)
             .execute()
         )
-        history = [
-            {
+        history = []
+        for r in reversed(rows.data or []):
+            content = r["content"] or ""
+            if r.get("media_type"):
+                content = f"[Customer sent a {r['media_type']}] {content}".strip()
+            history.append({
                 "role": "assistant" if r["role"] in ("assistant", "agent") else "user",
-                "content": r["content"],
-            }
-            for r in reversed(rows.data or [])
-        ]
+                "content": content,
+            })
+
+        # Enrich current message with media context so the AI knows what arrived
+        if inbound_media_type:
+            question = f"[Customer sent a {inbound_media_type}] {question}".strip()
         s = org.get("settings") or {}
         result = await retrieve_and_answer(
             question, org["id"],
