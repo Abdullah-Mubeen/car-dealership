@@ -357,7 +357,7 @@ async def agent_reply(
 
     conv = await asyncio.to_thread(
         lambda: svc.table("conversations")
-        .select("id, wa_thread_id, mode, assigned_to")
+        .select("id, wa_thread_id, mode, assigned_to, leads(phone)")
         .eq("id", str(conversation_id))
         .eq("org_id", user.org_id)
         .maybe_single()
@@ -397,9 +397,13 @@ async def agent_reply(
         .execute()
     )
 
-    to = (conv.data["wa_thread_id"] or "").split("@")[0]
+    lead_phone = (conv.data.get("leads") or {}).get("phone", "")
+    if not lead_phone:
+        raise HTTPException(409, "Conversation has no phone number — cannot send reply.")
+    digits = "".join(c for c in lead_phone if c.isdigit())
+    to = f"+{digits}" if digits else ""
     if not to:
-        raise HTTPException(409, "Conversation has no WhatsApp thread ID — cannot send reply.")
+        raise HTTPException(409, "Conversation has no phone number — cannot send reply.")
     try:
         await wasender.send_text(api_key, to, body.content)
     except httpx.ConnectError as exc:
