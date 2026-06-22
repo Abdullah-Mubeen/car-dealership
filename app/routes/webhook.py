@@ -137,6 +137,7 @@ def _extract_media(m: dict) -> tuple[str | None, str | None]:
 
 
 async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> None:
+    logger.info("RAW_MESSAGE_PAYLOAD: %s", m)
     key = m.get("key") or {}
     if key.get("fromMe"):
         return  # outbound echo

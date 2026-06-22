@@ -242,11 +242,15 @@ async def retrieve_and_answer(
         #       before create_appointment is available. Prevents type guessing.
         # i≥1: full tools — model can now call create_appointment with the exact type it saw.
         tools_this_call = _TOOLS_GATHER if i == 0 else _TOOLS
+        # Force a tool call only on the very first turn of a fresh conversation.
+        # Follow-up messages (customer answering collected fields) must be free to
+        # reply directly without being pushed into a search_website call.
+        force_tool = i == 0 and not history
         response = await client.chat.completions.create(
             model=model,
             messages=messages,
             tools=tools_this_call,
-            tool_choice="required" if i == 0 else "auto",
+            tool_choice="required" if force_tool else "auto",
             temperature=0.2,
             max_tokens=max_reply_tokens,
         )
@@ -295,17 +299,20 @@ async def retrieve_and_answer(
                             required = [f for f in fields if f.get("required", True)]
                             optional = [f for f in fields if not f.get("required", True)]
                             entry["fields"] = fields
+                            next_required = required[0]["label"] if required else None
                             entry["instruction"] = (
-                                "Collect the fields below one at a time, in order. "
-                                "Check conversation history first — skip fields already provided. "
-                                "For fields with type='text': ask the customer to type the answer. "
-                                "For fields with type='media': ask the customer to send a photo or video. "
-                                "If the customer asks a question mid-flow, answer it using the FAQ or search_website, "
-                                "then return to the next missing field. "
-                                f"REQUIRED fields (must all be collected before calling create_appointment): "
-                                f"{[f['label'] for f in required]}. "
-                                + (f"OPTIONAL fields (collect if possible but do not block): {[f['label'] for f in optional]}. " if optional else "")
-                                + "Once all REQUIRED fields are collected, call create_appointment with notes summarising everything."
+                                "Collect customer information one field at a time. "
+                                "IMPORTANT: Ask for ONE field only per message — never list all fields at once. "
+                                "Check conversation history to find the first field not yet answered, then ask ONLY for that one. "
+                                "For type='text': ask the customer to type their answer. "
+                                "For type='media': ask the customer to send a photo or video. "
+                                "NEVER call search_website to collect the customer's personal details — just ask them directly. "
+                                "Only call search_website or FAQ if the customer asks an unrelated question mid-flow, then return to collecting. "
+                                f"Fields to collect in order: {[f['label'] for f in fields]}. "
+                                f"Required (block appointment until done): {[f['label'] for f in required]}. "
+                                + (f"Optional (collect if possible): {[f['label'] for f in optional]}. " if optional else "")
+                                + (f"Start by asking for: {next_required}. " if next_required else "")
+                                + "Once all required fields are collected, call create_appointment with a summary in notes."
                             )
                         else:
                             entry["instruction"] = (
