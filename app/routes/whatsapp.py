@@ -298,7 +298,7 @@ async def get_conversation_messages(
 
     msgs = await asyncio.to_thread(
         lambda: svc.table("messages")
-        .select("id, role, content, created_at")
+        .select("id, role, content, created_at, media_url, media_type")
         .eq("conversation_id", str(conversation_id))
         .order("created_at")
         .execute()

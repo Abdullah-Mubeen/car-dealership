@@ -148,6 +148,8 @@ class MessageItem(BaseModel):
     role: str
     content: str
     created_at: str
+    media_url: Optional[str] = None
+    media_type: Optional[str] = None
 
 
 class ConversationSummary(BaseModel):

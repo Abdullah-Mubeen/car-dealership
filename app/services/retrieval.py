@@ -213,8 +213,9 @@ async def retrieve_and_answer(
     model = _pick_model(question, history)
     logger.info("Retrieval start | question=%r | org_id=%s | model=%s | lang=%s", question[:80], org_id, model, language)
 
+    # Skip rewrite for media acknowledgments — they're not searchable queries
     search_question = question
-    if history:
+    if history and not question.startswith("[Customer sent a"):
         search_question = await _rewrite_question(question, history)
 
     active_prompt = system_prompt or _DEFAULT_SYSTEM_PROMPT
