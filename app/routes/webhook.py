@@ -118,26 +118,35 @@ async def _handle_messages_upsert(org: dict, payload: dict, background: Backgrou
 
 
 _MEDIA_TYPE_MAP = {
+    # Baileys full names
     "imageMessage":    "image",
     "videoMessage":    "video",
     "documentMessage": "document",
     "audioMessage":    "audio",
+    "stickerMessage":  "image",
+    # WaSender short names
+    "image":    "image",
+    "video":    "video",
+    "document": "document",
+    "audio":    "audio",
 }
 
 
-def _extract_media(m: dict) -> tuple[str | None, str | None]:
-    """Return (media_type, media_url) for media messages, or (None, None) for text."""
-    msg_type = m.get("messageType", "")
-    kind = _MEDIA_TYPE_MAP.get(msg_type)
-    if not kind:
-        return None, None
-    inner = (m.get("message") or {}).get(msg_type) or {}
-    url = m.get("mediaUrl") or inner.get("url")
-    return kind, url or None
+def _detect_media_type(m: dict) -> str | None:
+    """Detect media type from a WaSender message object."""
+    # messageType field (Baileys) or type field (WaSender short form)
+    kind = _MEDIA_TYPE_MAP.get(m.get("messageType") or m.get("type") or "")
+    if kind:
+        return kind
+    # Fallback: scan message object keys — Baileys embeds the type as the key name
+    for key in (m.get("message") or {}):
+        kind = _MEDIA_TYPE_MAP.get(key)
+        if kind:
+            return kind
+    return None
 
 
 async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> None:
-    logger.info("RAW_MESSAGE_PAYLOAD: %s", m)
     key = m.get("key") or {}
     if key.get("fromMe"):
         return  # outbound echo
@@ -146,7 +155,19 @@ async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> N
     if not remote_jid or remote_jid.endswith("@g.us") or remote_jid == "status@broadcast":
         return  # groups / status broadcasts are out of scope
 
-    media_type, media_url = _extract_media(m)
+    media_type = _detect_media_type(m)
+    media_url: str | None = None
+
+    if media_type:
+        api_key_id = org.get("wasender_api_key_id")
+        api_key = await vault_read(api_key_id) if api_key_id else None
+        if api_key:
+            media_url = await wasender.decrypt_media(api_key, m)
+            if not media_url:
+                logger.warning("Media decrypt returned no URL | org=%s type=%s", org["id"], media_type)
+        else:
+            logger.warning("No WaSender API key for media decrypt | org=%s", org["id"])
+
     text = m.get("messageBody") or (m.get("message") or {}).get("conversation") or ""
 
     # For media: use caption as text; fall back to a placeholder the AI can read

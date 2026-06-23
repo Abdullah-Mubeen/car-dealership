@@ -119,6 +119,20 @@ async def send_text(api_key: str, to: str, text: str) -> dict:
     return await _request("POST", "/send-message", headers=_session_headers(api_key), json={"to": to, "text": text})
 
 
+async def decrypt_media(api_key: str, message: dict) -> str | None:
+    """Decrypt an inbound WhatsApp media message. Returns a 1-hour public URL or None."""
+    try:
+        payload = await _request(
+            "POST", "/decrypt-media",
+            headers=_session_headers(api_key),
+            json={"data": {"messages": message}},
+        )
+        return payload.get("publicUrl")
+    except Exception:
+        logger.warning("Media decrypt failed", exc_info=True)
+        return None
+
+
 async def send_image(api_key: str, to: str, image_url: str, caption: str = "") -> dict:
     body: dict = {"to": to, "imageUrl": image_url}
     if caption:
