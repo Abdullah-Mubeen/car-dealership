@@ -216,7 +216,8 @@ async def _process_message(org: dict, m: dict, background: BackgroundTasks) -> N
         "wa_message_id": wa_message_id,
     }
     if media_url:
-        msg_row["media_url"]  = media_url
+        msg_row["media_url"] = media_url
+    if media_type:
         msg_row["media_type"] = media_type
     inserted = await asyncio.to_thread(
         lambda: svc.table("messages")

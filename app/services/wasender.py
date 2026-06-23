@@ -127,7 +127,10 @@ async def decrypt_media(api_key: str, message: dict) -> str | None:
             headers=_session_headers(api_key),
             json={"data": {"messages": message}},
         )
-        return payload.get("publicUrl")
+        url = payload.get("publicUrl")
+        if not url:
+            logger.warning("decrypt_media: no publicUrl in response | %s", str(payload)[:300])
+        return url
     except Exception:
         logger.warning("Media decrypt failed", exc_info=True)
         return None
