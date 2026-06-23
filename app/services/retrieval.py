@@ -213,11 +213,6 @@ async def retrieve_and_answer(
     model = _pick_model(question, history)
     logger.info("Retrieval start | question=%r | org_id=%s | model=%s | lang=%s", question[:80], org_id, model, language)
 
-    # Skip rewrite for media acknowledgments — they're not searchable queries
-    search_question = question
-    if history and not question.startswith("[Customer sent a"):
-        search_question = await _rewrite_question(question, history)
-
     active_prompt = system_prompt or _DEFAULT_SYSTEM_PROMPT
     if customer_name:
         active_prompt += f"\n\nThe customer's name is {customer_name}. Use their name naturally — once or twice, not every message."
@@ -229,7 +224,7 @@ async def retrieve_and_answer(
     messages: list[dict] = [{"role": "system", "content": active_prompt}]
     for h in history[-8:]:
         messages.append({"role": h["role"], "content": h["content"]})
-    messages.append({"role": "user", "content": search_question})
+    messages.append({"role": "user", "content": question})
 
     all_chunks: dict[str, dict] = {}
     answer = NOT_FOUND_RESPONSE
